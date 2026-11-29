@@ -89,6 +89,79 @@ fn help(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.label(RichText::new(text).size(11.5).color(pal.text_faint));
 }
 
+const REPO_URL: &str = "https://github.com/smirsyad/byterush";
+const PRIVACY_URL: &str = "https://smirsyad.github.io/byterush/privacy-policy.html";
+const INSPIRATION_URL: &str = "https://github.com/amir1376/ab-download-manager";
+
+/// Settings → About: version, links, license and credits.
+fn about(ui: &mut Ui, pal: &Palette) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let (_, logo) = ui.allocate_space(vec2(52.0, 52.0));
+        widgets::paint_logo(ui.painter(), logo, ui.input(|i| i.time), 0.0);
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(5.0);
+            ui.label(RichText::new("ByteRush").size(20.0).color(pal.text));
+            let version = trf("about.version", &[("v", &env!("CARGO_PKG_VERSION"))]);
+            ui.label(RichText::new(version).size(12.5).color(pal.text_dim));
+        });
+    });
+    ui.add_space(10.0);
+    ui.label(RichText::new(tr("about.tagline")).color(pal.text));
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        if widgets::button(ui, pal, tr("about.website"), Kind::Secondary, true).clicked() {
+            let _ = open::that(REPO_URL);
+        }
+        if widgets::button(ui, pal, tr("about.issues"), Kind::Secondary, true).clicked() {
+            let _ = open::that(format!("{REPO_URL}/issues"));
+        }
+        if widgets::button(ui, pal, tr("about.privacy"), Kind::Secondary, true).clicked() {
+            let _ = open::that(PRIVACY_URL);
+        }
+    });
+    ui.add_space(14.0);
+    field_label(ui, pal, tr("about.license_title"));
+    ui.label(RichText::new(tr("about.license")).color(pal.text));
+    if link(ui, pal, tr("about.view_license")).clicked() {
+        open_doc("LICENSE.txt", &format!("{REPO_URL}/blob/main/LICENSE"));
+    }
+    ui.add_space(12.0);
+    field_label(ui, pal, tr("about.credits_title"));
+    if link(ui, pal, tr("about.inspired")).clicked() {
+        let _ = open::that(INSPIRATION_URL);
+    }
+    ui.add_space(2.0);
+    ui.label(RichText::new(tr("about.built_with")).color(pal.text));
+    if link(ui, pal, tr("about.third_party")).clicked() {
+        open_doc("THIRD-PARTY-LICENSES.txt", &format!("{REPO_URL}/blob/main/THIRD-PARTY-LICENSES.txt"));
+    }
+}
+
+/// Accent-coloured text that underlines on hover and acts like a link.
+fn link(ui: &mut Ui, pal: &Palette, text: &str) -> Response {
+    let hovered = ui.ctx().memory(|m| m.data.get_temp::<bool>(Id::new(("link_h", text))).unwrap_or(false));
+    let mut rt = RichText::new(text).color(pal.accent);
+    if hovered {
+        rt = rt.underline();
+    }
+    let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
+    ui.ctx().memory_mut(|m| m.data.insert_temp(Id::new(("link_h", text)), resp.hovered()));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Opens a document shipped next to the executable (installer and zip), or its online copy.
+fn open_doc(file: &str, url: &str) {
+    let local = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join(file))).filter(|p| p.is_file());
+    let _ = match local {
+        Some(path) => open::that(path),
+        None => open::that(url),
+    };
+}
+
 fn toggle_row(ui: &mut Ui, pal: &Palette, title: &str, sub: &str, value: &mut bool) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -403,7 +476,13 @@ impl SettingsDialog {
         let mut close = false;
         let open = self.open;
         let out = modal(ctx, pal, Id::new("settings_dialog"), open, 580.0, tr("set.title"), |ui| {
-            let tabs = [tr("set.tab_general"), tr("set.tab_network"), tr("set.tab_appearance"), tr("set.tab_integration")];
+            let tabs = [
+                tr("set.tab_general"),
+                tr("set.tab_network"),
+                tr("set.tab_appearance"),
+                tr("set.tab_integration"),
+                tr("set.tab_about"),
+            ];
             widgets::segmented(ui, pal, Id::new("settings_tabs"), &tabs, &mut self.tab, ui.available_width());
             ui.add_space(12.0);
             let tf = anim::smooth(ui.ctx(), Id::new("settings_tab_f"), self.tab as f32, 14.0);
@@ -422,7 +501,8 @@ impl SettingsDialog {
                             0 => self.general(ui, pal),
                             1 => self.network(ui, pal),
                             2 => self.appearance(ui, pal),
-                            _ => self.integration(ui, pal, engine),
+                            3 => self.integration(ui, pal, engine),
+                            _ => about(ui, pal),
                         }
                     });
             });

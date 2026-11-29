@@ -9,7 +9,7 @@ use crate::engine::{AddOptions, Engine, Event};
 use crate::i18n::{self, tr, trf, Language};
 use crate::model::*;
 use crate::util;
-use egui::{vec2, Context, Frame, Key, Margin, ViewportCommand};
+use egui::{vec2, Color32, Context, Frame, Key, Margin, ViewportCommand};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const SIDEBAR_W: f32 = 228.0;
@@ -88,6 +88,9 @@ pub struct App {
     /// Start in the tray: the window (cloaked meanwhile) moves there once eframe has shown it,
     /// which it does after the first paint (and which would undo an earlier move).
     tray_start_pending: bool,
+    /// Windows 11 rounds the window and draws its border (compact mode sets the colour).
+    pub(crate) dwm_round: bool,
+    pub(crate) dwm_border: Option<Color32>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
     repaint_causes: (HashMap<String, usize>, f64),
 }
@@ -118,6 +121,7 @@ impl App {
             let engine = engine.clone();
             crate::win32::on_session_end(move || super::tray::quit_now(&engine));
         }
+        let dwm_round = crate::win32::round_corners();
         let mut tray_start_pending = false;
         if start_in_tray {
             if tray.is_some() && crate::win32::available() {
@@ -158,6 +162,8 @@ impl App {
             japanese_fonts: None,
             first_frame: true,
             tray_start_pending,
+            dwm_round,
+            dwm_border: None,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }

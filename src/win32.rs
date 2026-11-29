@@ -230,6 +230,25 @@ mod imp {
         }
     }
 
+    /// Windows 11: rounded corners for the main window. Windows rounds framed windows by itself,
+    /// but not the compact (frameless) one. DWM offers 8 px or 4 px; 8 px matches the app's
+    /// panels and controls (6-12 px). Returns false where unsupported (Windows 10).
+    pub fn round_corners() -> bool {
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_ROUND: i32 = 2;
+        let Some(h) = main() else { return false };
+        let hr = unsafe { DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const i32 as *const _, 4) };
+        hr >= 0
+    }
+
+    /// Windows 11: colour of the 1 px border Windows draws along the rounded window edge.
+    pub fn set_border_color(r: u8, g: u8, b: u8) {
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        let Some(h) = main() else { return };
+        let colorref: u32 = r as u32 | (g as u32) << 8 | (b as u32) << 16;
+        unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &colorref as *const u32 as *const _, 4) };
+    }
+
     /// Second half of a start in the tray, after the app asked winit to minimize the window
     /// (winit tracks minimized itself and would otherwise restore it and reset its styles).
     /// Once the window is really minimized, gives it the tray style and lifts the cloak.
@@ -317,6 +336,10 @@ mod imp {
     }
     pub fn cloak(_: bool) {}
     pub fn finish_tray_start() {}
+    pub fn round_corners() -> bool {
+        false
+    }
+    pub fn set_border_color(_: u8, _: u8, _: u8) {}
     pub fn prepare_tray_start() {}
     pub fn is_visible() -> bool {
         true

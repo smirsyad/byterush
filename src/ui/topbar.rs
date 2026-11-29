@@ -216,7 +216,12 @@ impl App {
                 painter.rect_filled(rect, 0.0, bg);
             }
             let col = if is_close { lerp_color(pal.text_dim, Color32::WHITE, hover) } else { lerp_color(pal.text_dim, pal.text, hover) };
-            paint_icon(painter, rect.center(), 10.0, icon, col);
+            // Windows 11 caption glyphs are 10 px (paint_icon's size is twice the glyph extent),
+            // centred on a pixel boundary so the 1 px strokes land on whole pixels.
+            let ppp = ctx.pixels_per_point();
+            let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
+            let center = egui::pos2(snap(rect.center().x), snap(rect.center().y));
+            paint_icon(painter, center, 20.0, icon, col);
             if resp.on_hover_text(tip).clicked() {
                 match key {
                     "close" => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -230,13 +235,21 @@ impl App {
 
     /// Compact mode only: a thin border and resize edges, since the OS frame is gone.
     pub(crate) fn window_frame(&mut self, ctx: &Context, pal: &Palette) {
+        if self.dwm_round && self.dwm_border != Some(pal.border) {
+            // Windows 11 draws the border along the rounded edge; give it the theme's colour.
+            crate::win32::set_border_color(pal.border.r(), pal.border.g(), pal.border.b());
+            self.dwm_border = Some(pal.border);
+        }
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if maximized {
             return;
         }
         let screen = ctx.screen_rect();
-        ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window_border")))
-            .rect_stroke(screen, 0.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+        if !self.dwm_round {
+            // No rounded corners (Windows 10): draw a square border ourselves.
+            ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window_border")))
+                .rect_stroke(screen, 0.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+        }
 
         let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
         let m = 6.0;

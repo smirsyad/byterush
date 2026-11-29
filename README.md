@@ -169,7 +169,7 @@ The installer ([installer/byterush.iss](installer/byterush.iss)):
 - asks a running ByteRush to save and quit before an upgrade or uninstall;
 - on uninstall, asks whether to also delete the download list and settings (downloaded files are never touched).
 
-Silent install: `ByteRush-<version>-setup-x64.exe /VERYSILENT /CURRENTUSER`. The wizard artwork is rendered from the logo by `scripts\render-installer-art.ps1`.
+Silent install: `ByteRush-<version>-setup-x64.exe /VERYSILENT /CURRENTUSER`. The installer and the portable zip ship [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) (opened from Settings → About); regenerate it with `python scripts/gen-third-party-licenses.py` when dependencies change. The wizard artwork is rendered from the logo by `scripts\render-installer-art.ps1`.
 
 ## Code layout
 
