@@ -39,6 +39,7 @@ cargo run --example gen_icons --features icons
 | Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI |
 | Languages | English, Bahasa Indonesia, Español, Deutsch, Français, 简体中文, 日本語; follows the system language by default |
 | System tray | Closing the window asks once whether to minimize to the tray (downloads keep running, browser links still arrive) or quit; the choice is remembered and can be changed in Settings → General. The tray icon’s menu has Open and Quit. |
+| Start with Windows | Optional (Settings → General): ByteRush opens when you sign in, by default straight into the tray (*Start minimized*). Uses the per-user Run entry, so it also appears in Task Manager's Startup apps, and switching it off there is respected. |
 | Compact title bar | Optional: the OS title bar is replaced by the app’s own bar with minimize/maximize/close, drag to move, double-click to maximize and resize edges |
 
 Every animation goes through [src/ui/anim.rs](src/ui/anim.rs), so **Settings → Appearance → Animation speed / Reduce motion** controls all of them.

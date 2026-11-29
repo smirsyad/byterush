@@ -235,6 +235,10 @@
   "tray.quit": "ByteRush を終了",
   "set.desktop": "デスクトップ通知",
   "set.desktop_sub": "ByteRush が前面にないとき（トレイ内を含む）に Windows で通知します",
+  "set.startup": "Windows の起動時に開始",
+  "set.startup_sub": "サインイン時に ByteRush を開き、スケジュールしたキューやブラウザーからのリンクをすぐに使えるようにします",
+  "set.start_min": "最小化して起動",
+  "set.start_min_sub": "サインイン時にウィンドウを開かず、トレイで起動します",
   "notif.done": "ダウンロード完了",
   "notif.failed": "ダウンロード失敗",
   "notif.queue": "キュー完了"

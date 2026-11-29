@@ -300,6 +300,11 @@ pub struct Settings {
     pub close_action: CloseAction,
     /// Windows notifications for finished/failed downloads while ByteRush isn't in front.
     pub desktop_notify: bool,
+    /// Launch at sign-in (HKCU Run entry, see `autostart`). Re-read from the registry at
+    /// startup, so turning it off in Task Manager is reflected here.
+    pub start_with_windows: bool,
+    /// When launched at sign-in, start in the tray instead of showing the window.
+    pub start_minimized: bool,
 }
 
 impl Default for Settings {
@@ -325,6 +330,8 @@ impl Default for Settings {
             compact_titlebar: false,
             close_action: CloseAction::Ask,
             desktop_notify: true,
+            start_with_windows: false,
+            start_minimized: true,
         }
     }
 }

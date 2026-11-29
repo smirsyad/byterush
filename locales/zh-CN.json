@@ -235,6 +235,10 @@
   "tray.quit": "退出 ByteRush",
   "set.desktop": "桌面通知",
   "set.desktop_sub": "当 ByteRush 不在前台时（包括在托盘中）通过 Windows 通知",
+  "set.startup": "开机时启动",
+  "set.startup_sub": "登录 Windows 时打开 ByteRush，让计划队列和浏览器链接立即可用",
+  "set.start_min": "启动时最小化",
+  "set.start_min_sub": "登录时在托盘中启动，不打开窗口",
   "notif.done": "下载完成",
   "notif.failed": "下载失败",
   "notif.queue": "队列已完成"

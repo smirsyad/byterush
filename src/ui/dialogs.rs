@@ -461,6 +461,26 @@ impl SettingsDialog {
         if widgets::segmented(ui, pal, Id::new("close_action"), &labels, &mut idx, ui.available_width().min(460.0)) {
             self.s.close_action = actions[idx];
         }
+        if cfg!(windows) {
+            ui.add_space(12.0);
+            toggle_row(ui, pal, tr("set.startup"), tr("set.startup_sub"), &mut self.s.start_with_windows);
+            // "Start minimized" only applies to sign-in launches, so it unfolds under its parent.
+            let reveal = anim::bool_anim(ui.ctx(), Id::new("start_min_reveal"), self.s.start_with_windows, 12.0);
+            if reveal > 0.01 {
+                ui.add_space(6.0 * reveal);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(reveal);
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            ui.add_enabled_ui(self.s.start_with_windows, |ui| {
+                                toggle_row(ui, pal, tr("set.start_min"), tr("set.start_min_sub"), &mut self.s.start_minimized);
+                            });
+                        });
+                    });
+                });
+            }
+        }
         ui.add_space(10.0);
         field_label(ui, pal, tr("set.folder"));
         ui.horizontal(|ui| {

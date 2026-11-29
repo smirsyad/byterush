@@ -235,6 +235,10 @@
   "tray.quit": "Salir de ByteRush",
   "set.desktop": "Notificaciones de escritorio",
   "set.desktop_sub": "Avisar mediante Windows cuando ByteRush no está en primer plano, incluso desde la bandeja",
+  "set.startup": "Iniciar con Windows",
+  "set.startup_sub": "Abrir ByteRush al iniciar sesión, para que las colas programadas y los enlaces del navegador funcionen al momento",
+  "set.start_min": "Iniciar minimizado",
+  "set.start_min_sub": "Al iniciar sesión, arrancar en la bandeja sin abrir la ventana",
   "notif.done": "Descarga completada",
   "notif.failed": "La descarga falló",
   "notif.queue": "Cola terminada"

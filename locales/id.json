@@ -235,6 +235,10 @@
   "tray.quit": "Keluar dari ByteRush",
   "set.desktop": "Notifikasi desktop",
   "set.desktop_sub": "Beri tahu lewat Windows saat ByteRush tidak di depan, termasuk dari baki",
+  "set.startup": "Mulai bersama Windows",
+  "set.startup_sub": "Buka ByteRush saat Anda masuk, agar antrean terjadwal dan tautan dari browser langsung berfungsi",
+  "set.start_min": "Mulai dalam keadaan diperkecil",
+  "set.start_min_sub": "Saat masuk, mulai di baki tanpa membuka jendela",
   "notif.done": "Unduhan selesai",
   "notif.failed": "Unduhan gagal",
   "notif.queue": "Antrean selesai"

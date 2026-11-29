@@ -357,6 +357,11 @@ impl Engine {
         if old.integration != s.integration || old.port != s.port {
             self.restart_integration();
         }
+        if old.start_with_windows != s.start_with_windows {
+            if let Err(e) = crate::autostart::set(s.start_with_windows) {
+                crate::perf::note(&format!("start with Windows: {e}"));
+            }
+        }
         self.0.mark_dirty();
     }
 

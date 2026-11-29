@@ -26,6 +26,7 @@ mod imp {
     extern "system" {
         fn IsIconic(hwnd: isize) -> i32;
         fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
@@ -53,17 +54,25 @@ mod imp {
 
     /// Sends the window to the tray: no taskbar button, minimized out of sight.
     pub fn to_tray() {
+        to_tray_with(|h, cmd| unsafe { ShowWindowAsync(h, cmd) });
+    }
+
+    /// `show` runs ShowWindow or ShowWindowAsync. The UI thread must use the async one (it is
+    /// inside its own message handling); another thread can use the blocking one to know the
+    /// window has finished moving before it continues.
+    fn to_tray_with(show: impl Fn(isize, i32) -> i32) {
         let Some(h) = main() else { return };
         if IN_TRAY.swap(true, Ordering::Relaxed) {
             return;
         }
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            NORMAL_EX_STYLE.store(ex, Ordering::Relaxed);
+            // Without the tray flag, in case it was set early (see `prepare_tray_start`).
+            NORMAL_EX_STYLE.store(ex & !WS_EX_TOOLWINDOW, Ordering::Relaxed);
             // The taskbar re-reads the style when the window is shown, so hide, restyle, show.
-            ShowWindowAsync(h, SW_HIDE);
+            show(h, SW_HIDE);
             SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW);
-            ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+            show(h, SW_SHOWMINNOACTIVE);
         }
     }
 
@@ -106,6 +115,17 @@ mod imp {
             let handle = CreateMutexW(std::ptr::null(), 0, wide(MUTEX_NAME).as_ptr());
             // The handle is kept open for the life of the process on purpose.
             !(handle != 0 && GetLastError() == ERROR_ALREADY_EXISTS)
+        }
+    }
+
+    /// Asks this process's main window to save and quit. Returns false if there is no window.
+    /// Used by the tray menu: exiting from inside the menu library's event handler aborts the
+    /// process (thread-local cleanup runs while the library still holds its state), whereas
+    /// the main window's message handler exits cleanly.
+    pub fn request_quit() -> bool {
+        match main() {
+            Some(h) if ON_SESSION_END.get().is_some() => unsafe { PostMessageW(h, quit_message(), 0, 0) != 0 },
+            _ => false,
         }
     }
 
@@ -177,10 +197,90 @@ mod imp {
         }
     }
 
+    static CLOAKED: AtomicBool = AtomicBool::new(false);
+
+    // raw-dylib: no import library needed (Rust's bundled MinGW libraries don't include dwmapi).
+    #[link(name = "dwmapi", kind = "raw-dylib")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const core::ffi::c_void, size: u32) -> i32;
+    }
+
+    /// Cloaks the window: Windows keeps it "shown" but draws nothing for it. Used for a start in
+    /// the tray, because eframe shows the window after its first frame (restoring it even if
+    /// minimized); cloaked, that first show is invisible. `show` uncloaks.
+    pub fn cloak(on: bool) {
+        const DWMWA_CLOAK: u32 = 13;
+        let Some(h) = main() else { return };
+        let value: i32 = on as i32;
+        let hr = unsafe { DwmSetWindowAttribute(h, DWMWA_CLOAK, &value as *const i32 as *const _, 4) };
+        crate::perf::note(&format!("cloak({on}) -> hr {hr:#x}"));
+        CLOAKED.store(on && hr >= 0, Ordering::Relaxed);
+    }
+
+    /// First half of a start in the tray, before eframe shows the window: cloaks it (its first
+    /// show restores it even if minimized; cloaked, nothing is drawn) and gives it the tray
+    /// style, because the taskbar decides on a button when a window is shown, cloaked or not.
+    pub fn prepare_tray_start() {
+        let Some(h) = main() else { return };
+        cloak(true);
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            NORMAL_EX_STYLE.store(ex & !WS_EX_TOOLWINDOW, Ordering::Relaxed);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW);
+        }
+    }
+
+    /// Second half of a start in the tray, after the app asked winit to minimize the window
+    /// (winit tracks minimized itself and would otherwise restore it and reset its styles).
+    /// Once the window is really minimized, gives it the tray style and lifts the cloak.
+    /// Runs on its own thread because frames stop while the window is minimized.
+    pub fn finish_tray_start() {
+        std::thread::spawn(|| {
+            let Some(h) = main() else { return };
+            let tray_style = || unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW != 0;
+            let mut settled = 0;
+            for _ in 0..100 {
+                if is_minimized() {
+                    if !IN_TRAY.load(Ordering::Relaxed) {
+                        // Blocking: done before the checks below and before the cloak lifts.
+                        to_tray_with(|h, cmd| unsafe { ShowWindow(h, cmd) });
+                    } else if !tray_style() {
+                        // winit re-applied its own styles; put the tray style back.
+                        unsafe {
+                            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                            SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW);
+                        }
+                    }
+                    // Lift the cloak only once it has stayed in the tray for a few checks.
+                    settled = if tray_style() && is_minimized() { settled + 1 } else { 0 };
+                    if settled >= 4 {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            // Uncloak either way: minimized it shows nothing, and a window that somehow got
+            // restored must not stay invisible.
+            cloak(false);
+        });
+    }
+
+    /// Whether the main window is currently shown (eframe shows it after the first paint).
+    pub fn is_visible() -> bool {
+        #[link(name = "user32")]
+        extern "system" {
+            fn IsWindowVisible(hwnd: isize) -> i32;
+        }
+        main().is_some_and(|h| unsafe { IsWindowVisible(h) } != 0)
+    }
+
     /// Brings the window back (from the tray or from minimized) and focuses it.
     /// Safe to call from any thread.
     pub fn show() {
         let Some(h) = main() else { return };
+        if CLOAKED.load(Ordering::Relaxed) {
+            cloak(false);
+        }
         unsafe {
             if IN_TRAY.swap(false, Ordering::Relaxed) {
                 ShowWindowAsync(h, SW_HIDE);
@@ -212,6 +312,15 @@ mod imp {
         true
     }
     pub fn signal_running_instance() {}
+    pub fn request_quit() -> bool {
+        false
+    }
+    pub fn cloak(_: bool) {}
+    pub fn finish_tray_start() {}
+    pub fn prepare_tray_start() {}
+    pub fn is_visible() -> bool {
+        true
+    }
 }
 
 pub use imp::*;

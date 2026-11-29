@@ -133,6 +133,9 @@ begin
   begin
     { Registered by the app at startup for notifications (src/notify.rs). }
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AppUserModelId\{#AppUserModelId}');
+    { "Start with Windows" entry and Task Manager's on/off record for it (src/autostart.rs). }
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ByteRush');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'ByteRush');
     { Download list, settings and saved cookies live in %APPDATA%\ByteRush. }
     if DirExists(ExpandConstant('{userappdata}\ByteRush')) and not UninstallSilent() then
       if MsgBox(CustomMessage('RemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then

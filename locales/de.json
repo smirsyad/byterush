@@ -235,6 +235,10 @@
   "tray.quit": "ByteRush beenden",
   "set.desktop": "Desktop-Benachrichtigungen",
   "set.desktop_sub": "Über Windows benachrichtigen, wenn ByteRush nicht im Vordergrund ist, auch aus dem Infobereich",
+  "set.startup": "Mit Windows starten",
+  "set.startup_sub": "ByteRush bei der Anmeldung öffnen, damit geplante Warteschlangen und Browser-Links sofort funktionieren",
+  "set.start_min": "Minimiert starten",
+  "set.start_min_sub": "Bei der Anmeldung im Infobereich starten, ohne das Fenster zu öffnen",
   "notif.done": "Download abgeschlossen",
   "notif.failed": "Download fehlgeschlagen",
   "notif.queue": "Warteschlange abgeschlossen"

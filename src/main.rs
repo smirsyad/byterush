@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod engine;
 mod i18n;
 mod integration;
@@ -11,8 +12,12 @@ mod util;
 mod win32;
 
 fn main() -> eframe::Result<()> {
+    let at_sign_in = autostart::launched_at_sign_in();
     if !win32::claim_single_instance() {
-        win32::signal_running_instance();
+        // A sign-in launch finding ByteRush already open must not pop its window up.
+        if !at_sign_in {
+            win32::signal_running_instance();
+        }
         return Ok(());
     }
     let rt =tokio::runtime::Builder::new_multi_thread()
@@ -24,6 +29,17 @@ fn main() -> eframe::Result<()> {
 
     let engine = engine::Engine::new(rt.handle().clone());
     notify::init();
+    // The registry is the source of truth for "start with Windows": it can be switched off
+    // in Task Manager, and the portable build can be moved.
+    {
+        let mut s = engine.settings();
+        let on = autostart::refresh();
+        if on != s.start_with_windows {
+            s.start_with_windows = on;
+            engine.update_settings(s);
+        }
+    }
+    let start_in_tray = at_sign_in && engine.settings().start_minimized;
     engine.start_background();
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -40,7 +56,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "ByteRush",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine)))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine, start_in_tray)))),
     );
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     result

@@ -49,7 +49,12 @@ impl Tray {
         }));
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.0.as_str() {
             "open" => crate::win32::show(),
-            "quit" => quit_now(&engine),
+            // Quit from the main window's message handler, not from inside this one.
+            "quit" => {
+                if !crate::win32::request_quit() {
+                    quit_now(&engine)
+                }
+            }
             _ => {}
         }));
         Some(Self { open, quit })
@@ -62,8 +67,9 @@ impl Tray {
     }
 }
 
-/// Quits from the tray. The window may be hidden and getting no frames, so instead of a
-/// normal close this saves state, removes the icon and exits.
+/// Saves state, removes the tray icon and exits. Used when the window may be hidden and
+/// getting no frames (tray Quit, session end, installer). Call it from the main window's
+/// message handler (see `win32::request_quit`), not from the tray menu's.
 pub fn quit_now(engine: &Engine) {
     engine.shutdown();
     ICON.with(|t| drop(t.borrow_mut().take()));

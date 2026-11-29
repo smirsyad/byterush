@@ -235,6 +235,10 @@
   "tray.quit": "Quitter ByteRush",
   "set.desktop": "Notifications du bureau",
   "set.desktop_sub": "Avertir via Windows quand ByteRush n’est pas au premier plan, même depuis la zone de notification",
+  "set.startup": "Lancer au démarrage de Windows",
+  "set.startup_sub": "Ouvrir ByteRush à l’ouverture de session, pour que les files planifiées et les liens du navigateur fonctionnent tout de suite",
+  "set.start_min": "Démarrer réduit",
+  "set.start_min_sub": "À l’ouverture de session, démarrer dans la zone de notification sans ouvrir la fenêtre",
   "notif.done": "Téléchargement terminé",
   "notif.failed": "Échec du téléchargement",
   "notif.queue": "File terminée"

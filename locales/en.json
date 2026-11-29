@@ -235,6 +235,10 @@
   "tray.quit": "Quit ByteRush",
   "set.desktop": "Desktop notifications",
   "set.desktop_sub": "Notify through Windows when ByteRush isn’t in front, even from the tray",
+  "set.startup": "Start with Windows",
+  "set.startup_sub": "Open ByteRush when you sign in, so scheduled queues and browser links work right away",
+  "set.start_min": "Start minimized",
+  "set.start_min_sub": "At sign-in, start in the tray without opening the window",
   "notif.done": "Download complete",
   "notif.failed": "Download failed",
   "notif.queue": "Queue finished"

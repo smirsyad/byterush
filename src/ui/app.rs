@@ -85,12 +85,16 @@ pub struct App {
     japanese_fonts: Option<bool>,
     compact_applied: Option<bool>,
     first_frame: bool,
+    /// Start in the tray: the window (cloaked meanwhile) moves there once eframe has shown it,
+    /// which it does after the first paint (and which would undo an earlier move).
+    tray_start_pending: bool,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
     repaint_causes: (HashMap<String, usize>, f64),
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> Self {
+    /// `start_in_tray`: launched at sign-in with "Start minimized" on.
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, start_in_tray: bool) -> Self {
         engine.attach_ctx(cc.egui_ctx.clone());
         setup_style(&cc.egui_ctx);
         let settings = engine.settings();
@@ -113,6 +117,15 @@ impl App {
         {
             let engine = engine.clone();
             crate::win32::on_session_end(move || super::tray::quit_now(&engine));
+        }
+        let mut tray_start_pending = false;
+        if start_in_tray {
+            if tray.is_some() && crate::win32::available() {
+                crate::win32::prepare_tray_start();
+                tray_start_pending = true;
+            } else {
+                cc.egui_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
         }
         Self {
             // The window was created with matching decorations (see main.rs).
@@ -144,6 +157,7 @@ impl App {
             applied_pal: None,
             japanese_fonts: None,
             first_frame: true,
+            tray_start_pending,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -591,6 +605,17 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
         let now = ctx.input(|i| i.time);
+        if self.tray_start_pending {
+            if crate::win32::is_visible() {
+                // Minimize through egui so winit knows; the tray style follows once it has.
+                crate::perf::note("tray start: shown by eframe, minimizing");
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                crate::win32::finish_tray_start();
+                self.tray_start_pending = false;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.settings = self.engine.settings();
         self.queues = self.engine.queues();
         anim::set_speed(if self.settings.reduce_motion { 0.0 } else { self.settings.anim_speed });

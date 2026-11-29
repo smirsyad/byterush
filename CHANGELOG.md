@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-11-29)
+
+- **Start with Windows** (Settings → General): opens ByteRush when you sign in, so scheduled queues run and browser links are caught from the start. With **Start minimized** (on by default) it starts quietly in the tray, without showing its window or a taskbar button. It also appears in Task Manager's Startup apps, and switching it off there is respected. The uninstaller removes it.
+- Fixed: choosing **Quit** from the tray icon's menu made ByteRush crash while exiting (Windows logged an application error). Your download list was saved first, so nothing was lost.
+
 ## 0.1.1 (2026-11-29)
 
 - Windows installer (`ByteRush-<version>-setup-x64.exe`): per-user install without admin rights, Start menu and optional desktop shortcut, 7 languages, light and dark mode, clean upgrade and uninstall.
