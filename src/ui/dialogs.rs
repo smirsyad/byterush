@@ -582,10 +582,21 @@ impl SettingsDialog {
         field_label(ui, pal, tr("set.connections"));
         ui.add(Slider::new(&mut self.s.connections, 1..=32));
         help(ui, pal, tr("set.connections_help"));
+        ui.add_space(10.0);
+        field_label(ui, pal, tr("set.auto_clear"));
+        let days = [0u32, 1, 7, 30];
+        let mut idx = days.iter().position(|d| *d == self.s.auto_clear_days).unwrap_or(0);
+        let labels = [tr("set.auto_never"), tr("set.auto_1"), tr("set.auto_7"), tr("set.auto_30")];
+        if widgets::segmented(ui, pal, Id::new("auto_clear"), &labels, &mut idx, ui.available_width().min(460.0)) {
+            self.s.auto_clear_days = days[idx];
+        }
+        help(ui, pal, tr("set.auto_clear_help"));
         ui.add_space(12.0);
         toggle_row(ui, pal, tr("set.notify"), tr("set.notify_sub"), &mut self.s.notify);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.desktop"), tr("set.desktop_sub"), &mut self.s.desktop_notify);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.clipboard"), tr("set.clipboard_sub"), &mut self.s.clipboard_watch);
     }
 
     fn network(&mut self, ui: &mut Ui, pal: &Palette) {
@@ -621,7 +632,7 @@ impl SettingsDialog {
     fn appearance(&mut self, ui: &mut Ui, pal: &Palette) {
         field_label(ui, pal, tr("set.theme"));
         let system_dark = ui.ctx().system_theme().is_none_or(|t| t == egui::Theme::Dark);
-        let accent = theme::ACCENTS[self.s.accent % theme::ACCENTS.len()].1;
+        let accent = theme::accent_color(self.s.accent, theme::is_dark(self.s.theme, system_dark));
         let gap = 10.0;
         let card_w = ((ui.available_width() - 2.0 * gap - 14.0) / 3.0).floor();
         for chunk in ThemeId::ALL.chunks(3) {
@@ -638,6 +649,33 @@ impl SettingsDialog {
         ui.add_space(8.0);
         field_label(ui, pal, tr("set.accent"));
         ui.horizontal(|ui| {
+            // First swatch: follow the Windows accent colour (marked with a small Windows logo).
+            {
+                let dark = theme::is_dark(self.s.theme, system_dark);
+                let col = theme::accent_color(theme::ACCENT_SYSTEM, dark);
+                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                let id = Id::new(("swatch", "system"));
+                let s = anim::bool_anim(ui.ctx(), id, self.s.accent == theme::ACCENT_SYSTEM, 14.0);
+                let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
+                let painter = ui.painter();
+                let c = rect.center();
+                widgets::dot(painter, c, 11.0 + h * 1.5, col);
+                if s > 0.01 {
+                    widgets::dot_stroke(painter, c, 13.5 + 2.5 * s, Stroke::new(2.0f32, fade(col, s)));
+                    painter.text(c, Align2::CENTER_CENTER, "✔", FontId::proportional(11.0 * s.max(0.3)), fade(Color32::WHITE, s));
+                } else {
+                    for (dx, dy) in [(-2.3, -2.3), (2.3, -2.3), (-2.3, 2.3), (2.3, 2.3)] {
+                        painter.rect_filled(Rect::from_center_size(c + vec2(dx, dy), vec2(3.6, 3.6)), 0.5, Color32::WHITE);
+                    }
+                }
+                if resp.has_focus() {
+                    widgets::focus_ring(painter, Rect::from_center_size(c, vec2(26.0, 26.0)), 8.0, pal);
+                }
+                if resp.clicked() {
+                    self.s.accent = theme::ACCENT_SYSTEM;
+                }
+                resp.on_hover_text(tr("accent.system"));
+            }
             for (i, (key, col)) in theme::ACCENTS.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
                 let id = Id::new(("swatch", i));
@@ -658,6 +696,8 @@ impl SettingsDialog {
         });
         ui.add_space(10.0);
         toggle_row(ui, pal, tr("set.compact"), tr("set.compact_sub"), &mut self.s.compact_titlebar);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.compact_rows"), tr("set.compact_rows_sub"), &mut self.s.compact_rows);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
         ui.add_space(6.0);
@@ -956,6 +996,114 @@ impl DeleteDialog {
         }
         if !self.open {
             return None;
+        }
+        res
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Refresh link
+// ---------------------------------------------------------------------------
+
+/// What the refresh dialog ended with.
+pub enum RefreshOutcome {
+    Cancelled,
+    Resumed(String),
+    Restarted(String),
+}
+
+/// Gives a stopped or failed download a new link (for links that expire) and continues it if
+/// the new link is the same file.
+pub struct RefreshDialog {
+    pub open: bool,
+    pub visible: bool,
+    id: u64,
+    name: String,
+    url: String,
+    check: Arc<Mutex<crate::engine::LinkCheck>>,
+    focused: bool,
+    /// The check result shown last frame (to notice a new one).
+    last: crate::engine::LinkCheck,
+}
+
+impl RefreshDialog {
+    pub fn new(id: u64, name: String, url: String) -> Self {
+        Self {
+            open: true,
+            visible: true,
+            id,
+            name,
+            url,
+            check: Arc::new(Mutex::new(crate::engine::LinkCheck::Idle)),
+            focused: false,
+            last: crate::engine::LinkCheck::Idle,
+        }
+    }
+
+    pub fn show(&mut self, ctx: &Context, pal: &Palette, engine: &Engine) -> Option<RefreshOutcome> {
+        use crate::engine::LinkCheck;
+        let state = self.check.lock().clone();
+        if state == LinkCheck::Resumed {
+            // Reported once; the dialog then just animates closed.
+            *self.check.lock() = LinkCheck::Idle;
+            self.open = false;
+            return Some(RefreshOutcome::Resumed(self.name.clone()));
+        }
+        // A failed check puts the cursor back in the link field (Enter took it away).
+        let refocus = state != self.last && matches!(state, LinkCheck::Different { .. } | LinkCheck::NotResumable | LinkCheck::Failed(_));
+        self.last = state.clone();
+        let mut res = None;
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("refresh_dialog"), open, 500.0, tr("ref.title"), |ui| {
+            ui.label(RichText::new(trf("ref.body", &[("name", &self.name)])).color(pal.text_dim));
+            ui.add_space(10.0);
+            field_label(ui, pal, tr("ref.link"));
+            let edit = ui.add(input(&mut self.url).desired_width(ui.available_width()));
+            if !self.focused || refocus {
+                edit.request_focus();
+                self.focused = true;
+            }
+            ui.add_space(6.0);
+            let (msg, col) = match &state {
+                LinkCheck::Checking => (tr("ref.checking").to_string(), pal.text_dim),
+                LinkCheck::Different { new_size, old_size } => {
+                    let fmt = |s: &Option<u64>| s.map(crate::util::format_size).unwrap_or_else(|| tr("list.unknown").to_string());
+                    (trf("ref.different", &[("new", &fmt(new_size)), ("old", &fmt(old_size))]), pal.danger)
+                }
+                LinkCheck::NotResumable => (tr("ref.no_resume").to_string(), pal.danger),
+                LinkCheck::Failed(e) => (trf("ref.failed", &[("error", e)]), pal.danger),
+                _ => (String::new(), pal.text_dim),
+            };
+            if !msg.is_empty() {
+                ui.label(RichText::new(msg).size(12.5).color(col));
+            }
+            ui.add_space(12.0);
+            let url = self.url.trim().to_string();
+            let can = !url.is_empty() && state != LinkCheck::Checking;
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    if widgets::button(ui, pal, tr("ref.check"), Kind::Primary, can).clicked() || (enter && can) {
+                        engine.refresh_link(self.id, url.clone(), self.check.clone());
+                    }
+                    if matches!(state, LinkCheck::Different { .. } | LinkCheck::NotResumable)
+                        && widgets::button(ui, pal, tr("ref.restart"), Kind::Secondary, can).clicked()
+                    {
+                        engine.replace_link(self.id, url.clone());
+                        res = Some(RefreshOutcome::Restarted(self.name.clone()));
+                    }
+                    if widgets::button(ui, pal, tr("del.cancel"), Kind::Ghost, true).clicked() {
+                        res = Some(RefreshOutcome::Cancelled);
+                    }
+                });
+            });
+        });
+        self.visible = out.visible;
+        if close_requested(ctx, self.open, &out) && res.is_none() {
+            res = Some(RefreshOutcome::Cancelled);
+        }
+        if res.is_some() {
+            self.open = false;
         }
         res
     }

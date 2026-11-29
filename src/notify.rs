@@ -81,6 +81,49 @@ mod imp {
     }
 }
 
+/// Links a "Download with ByteRush?" notification was clicked for, waiting for the app.
+static OFFER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static OFFER_WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// How the app is woken when an offer is accepted.
+pub fn set_offer_wake(f: impl Fn() + Send + Sync + 'static) {
+    let _ = OFFER_WAKE.set(Box::new(f));
+}
+
+/// Links from an accepted offer, once.
+pub fn take_offer() -> Option<String> {
+    OFFER.lock().unwrap().take()
+}
+
+#[cfg(windows)]
+/// Offers to download copied links: clicking the notification or its button brings ByteRush
+/// forward with the links in the New download dialog.
+pub fn show_offer(title: String, body: String, button: String, links: String) {
+    std::thread::spawn(move || {
+        use tauri_winrt_notification::Toast;
+        let shown = Toast::new(APP_ID)
+            .title(&title)
+            .text1(&body)
+            .sound(None)
+            .add_button(&button, "download")
+            .on_activated(move |_| {
+                *OFFER.lock().unwrap() = Some(links.clone());
+                crate::win32::show();
+                if let Some(f) = OFFER_WAKE.get() {
+                    f();
+                }
+                Ok(())
+            })
+            .show();
+        if shown.is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs(25));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn show_offer(_title: String, _body: String, _button: String, _links: String) {}
+
 #[cfg(not(windows))]
 mod imp {
     pub fn init() {}

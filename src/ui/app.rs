@@ -1,6 +1,7 @@
 use super::anim;
 use super::dialogs::{
-    AddDialog, AddRequest, AddResult, CloseChoice, CloseDialog, DeleteDialog, QueueDialog, SettingsDialog,
+    AddDialog, AddRequest, AddResult, CloseChoice, CloseDialog, DeleteDialog, QueueDialog, RefreshDialog,
+    RefreshOutcome, SettingsDialog,
 };
 use super::tray::Tray;
 use super::theme::{self, Palette};
@@ -44,6 +45,8 @@ pub(crate) enum Action {
     Remove(Vec<u64>),
     /// The confirmation dialog, for deleting the files too (true pre-ticks that).
     AskDelete(Vec<u64>, bool),
+    /// Give a stopped or failed download a new link.
+    RefreshLink(u64),
     ConfirmDelete(Vec<u64>, bool),
     OpenFile(u64),
     OpenFolder(u64),
@@ -82,6 +85,11 @@ pub struct App {
     pub(crate) settings_dialog: Option<SettingsDialog>,
     pub(crate) queue_dialog: Option<QueueDialog>,
     pub(crate) delete_dialog: Option<DeleteDialog>,
+    refresh_dialog: Option<RefreshDialog>,
+    /// Column layout while a header is being dragged (saved on release).
+    pub(crate) col_override: Option<Vec<ColumnPref>>,
+    /// A finished row being dragged out of the window (handled after the list is drawn).
+    pub(crate) drag_out: Option<u64>,
     close_dialog: Option<CloseDialog>,
     tray: Option<Tray>,
     tray_lang: Option<Language>,
@@ -103,6 +111,8 @@ pub struct App {
     pub(crate) dwm_border: Option<Color32>,
     /// Logo easter egg ("Cycle Rush"): (start, end) in egui time.
     pub(crate) rush: Option<(f64, f64)>,
+    /// A changed window placement waiting to be saved, and when it last changed.
+    placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
     repaint_causes: (HashMap<String, usize>, f64),
 }
@@ -134,6 +144,13 @@ impl App {
         let tray = Tray::create(engine.clone());
         // A link sent from the browser while the window is in the tray brings it back.
         engine.set_attention_handler(crate::win32::show);
+        // Clipboard watcher (opt-in): offers to download links to files copied in other apps.
+        {
+            let engine = engine.clone();
+            crate::win32::on_clipboard_change(move || crate::dropzone::clipboard_changed(engine.settings().clipboard_watch));
+            let ctx = cc.egui_ctx.clone();
+            crate::notify::set_offer_wake(move || ctx.request_repaint());
+        }
         // Tray tooltip with the download status, kept current even while in the tray.
         crate::win32::on_tray_status(super::tray::apply_status);
         engine.set_status_handler(super::tray::set_status);
@@ -176,6 +193,9 @@ impl App {
             settings_dialog: None,
             queue_dialog: None,
             delete_dialog: None,
+            refresh_dialog: None,
+            col_override: None,
+            drag_out: None,
             close_dialog: None,
             tray,
             tray_lang: Some(i18n::current()),
@@ -191,6 +211,7 @@ impl App {
             dwm_round,
             dwm_border: None,
             rush: None,
+            placement_pending: None,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -198,8 +219,9 @@ impl App {
     /// Current palette, easing towards the selected theme so any theme switch cross-fades.
     fn palette(&mut self, ctx: &Context) -> Palette {
         let system_dark = ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark);
-        let accent = theme::ACCENTS[self.settings.accent % theme::ACCENTS.len()].1;
-        let target = Palette::for_theme(self.settings.theme, accent, system_dark);
+        let accent = theme::accent_color(self.settings.accent, theme::is_dark(self.settings.theme, system_dark));
+        let mut target = Palette::for_theme(self.settings.theme, accent, system_dark);
+        target.on_accent = theme::on_accent_for(self.settings.accent, accent);
         let cur = match self.pal {
             Some(prev) if anim::enabled() && prev != target => {
                 let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
@@ -421,6 +443,7 @@ impl App {
             || self.settings_dialog.as_ref().is_some_and(|d| d.open)
             || self.queue_dialog.as_ref().is_some_and(|d| d.open)
             || self.delete_dialog.as_ref().is_some_and(|d| d.open)
+            || self.refresh_dialog.as_ref().is_some_and(|d| d.open)
             || self.close_dialog.as_ref().is_some_and(|d| d.open)
     }
 
@@ -475,6 +498,42 @@ impl App {
             let running = ids.iter().any(|id| cache.row(*id).is_some_and(|r| r.running));
             self.actions
                 .push(if running { Action::Pause(ids) } else { Action::Start(ids) });
+        }
+    }
+
+    /// Remembers the window's position, size and maximized state (saved once it has stopped
+    /// changing for a moment, so dragging the window doesn't cause a burst of saves).
+    fn track_placement(&mut self, ctx: &Context, now: f64) {
+        if crate::win32::is_minimized() || crate::win32::in_tray() || self.tray_start_pending {
+            return;
+        }
+        let (outer, inner, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false))
+        });
+        let mut p = self.settings.window.unwrap_or(WindowPlacement { x: 0.0, y: 0.0, w: 0.0, h: 0.0, maximized: false });
+        // While maximized, keep the last normal rectangle so un-maximizing goes back there.
+        if !maximized {
+            let (Some(o), Some(i)) = (outer, inner) else { return };
+            p = WindowPlacement { x: o.min.x.round(), y: o.min.y.round(), w: i.width().round(), h: i.height().round(), maximized: false };
+        }
+        p.maximized = maximized;
+        if p.w < 1.0 {
+            return;
+        }
+        match self.placement_pending {
+            Some((q, _)) if q != p => self.placement_pending = Some((p, now)),
+            None if Some(p) != self.settings.window => self.placement_pending = Some((p, now)),
+            Some((q, t)) if now - t > 0.8 => {
+                let mut s = self.settings.clone();
+                s.window = Some(q);
+                self.engine.update_settings(s);
+                self.placement_pending = None;
+            }
+            _ => {}
+        }
+        if self.placement_pending.is_some() {
+            anim::request_after(ctx, 0.3);
         }
     }
 
@@ -576,6 +635,11 @@ impl App {
                         self.selected.remove(&id);
                     }
                 }
+                Action::RefreshLink(id) => {
+                    if let Some(r) = find(id) {
+                        self.refresh_dialog = Some(RefreshDialog::new(id, r.rec.file_name.clone(), r.rec.url.clone()));
+                    }
+                }
                 Action::AskDelete(ids, delete_files) => {
                     if !ids.is_empty() {
                         let mut d = DeleteDialog::new(ids);
@@ -607,6 +671,7 @@ impl App {
                         .filter_map(|id| find(*id).map(|r| r.rec.url.clone()))
                         .collect();
                     if !links.is_empty() {
+                        crate::dropzone::ignore_clipboard(&links.join("\n"));
                         ctx.copy_text(links.join("\n"));
                         let msg = if links.len() == 1 {
                             tr("toast.link_copied").to_string()
@@ -618,6 +683,11 @@ impl App {
                 }
                 Action::MoveToQueue(ids, q) => self.engine.set_queue(&ids, Some(q)),
                 Action::Add(req) => {
+                    if !self.settings.onboarding_done {
+                        let mut s = self.settings.clone();
+                        s.onboarding_done = true;
+                        self.engine.update_settings(s);
+                    }
                     let single = req.urls.len() == 1;
                     let count = req.urls.len();
                     for url in req.urls {
@@ -675,6 +745,10 @@ impl App {
             if d.show(ctx, pal, &self.engine) {
                 d.open = false;
             }
+            // Values that change outside the dialog; its copy must not overwrite them.
+            d.s.window = self.settings.window;
+            d.s.onboarding_done = self.settings.onboarding_done;
+            d.s.columns = self.settings.columns.clone();
             if d.s != self.settings {
                 self.engine.update_settings(d.s.clone());
             }
@@ -718,6 +792,20 @@ impl App {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 CloseChoice::Cancel => {}
+            }
+        }
+        if let Some(d) = &mut self.refresh_dialog {
+            match d.show(ctx, pal, &self.engine) {
+                Some(RefreshOutcome::Resumed(name)) => {
+                    self.toasts.push(trf("toast.link_refreshed", &[("name", &name)]), ToastKind::Success, ctx.input(|i| i.time));
+                }
+                Some(RefreshOutcome::Restarted(name)) => {
+                    self.toasts.push(trf("toast.link_restarted", &[("name", &name)]), ToastKind::Info, ctx.input(|i| i.time));
+                }
+                _ => {}
+            }
+            if !d.open && !d.visible {
+                self.refresh_dialog = None;
             }
         }
         if let Some(d) = &mut self.delete_dialog {
@@ -781,6 +869,7 @@ impl eframe::App for App {
         self.sync_language(ctx);
         self.sync_window_chrome(ctx);
         self.handle_close(ctx);
+        self.track_placement(ctx, now);
         let pal = self.palette(ctx);
         let compact = self.settings.compact_titlebar;
 
@@ -820,6 +909,9 @@ impl eframe::App for App {
             .show(ctx, |ui| crate::perf::time("ui.list", || self.list(ui, &pal, &cache)));
 
         self.dialogs(ctx, &pal, &cache);
+        if let Some(links) = crate::notify::take_offer() {
+            self.open_add(links, None, Headers::new());
+        }
         if let Some(links) = crate::dropzone::take_dropped() {
             if links.is_empty() {
                 self.toasts.push(tr("toast.drop_none"), ToastKind::Error, now);

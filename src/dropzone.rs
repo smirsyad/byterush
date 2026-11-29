@@ -48,6 +48,52 @@ pub fn links_in(text: &str) -> Vec<String> {
     out
 }
 
+static CLIP_IGNORE: Mutex<String> = Mutex::new(String::new());
+static CLIP_LAST: Mutex<String> = Mutex::new(String::new());
+
+/// Text ByteRush itself puts on the clipboard (Copy link), which must not be offered back.
+pub fn ignore_clipboard(text: &str) {
+    *CLIP_IGNORE.lock().unwrap() = text.trim().to_string();
+}
+
+/// Whether a link points at a file worth offering (archives, programs, video, music, documents),
+/// judged by its file name; plain web pages and images are not offered.
+fn looks_like_download(url: &str) -> bool {
+    use crate::model::Category;
+    crate::util::filename_from_url(url)
+        .map(|n| !matches!(Category::from_file_name(&n), Category::Other | Category::Images))
+        .unwrap_or(false)
+}
+
+/// On every clipboard change (UI thread): with the watcher on and another app in front, offers
+/// to download links to files with a Windows notification. The same text is offered once.
+pub fn clipboard_changed(enabled: bool) {
+    if !enabled || crate::win32::is_foreground() {
+        return;
+    }
+    let Some(text) = crate::win32::clipboard_text() else { return };
+    let text = text.trim().to_string();
+    if text.is_empty() || text.len() > 64 * 1024 || *CLIP_IGNORE.lock().unwrap() == text {
+        return;
+    }
+    {
+        let mut last = CLIP_LAST.lock().unwrap();
+        if *last == text {
+            return;
+        }
+        *last = text.clone();
+    }
+    let links: Vec<String> = links_in(&text).into_iter().filter(|l| looks_like_download(l)).collect();
+    if links.is_empty() {
+        return;
+    }
+    let body = match links.as_slice() {
+        [one] => crate::util::filename_from_url(one).unwrap_or_else(|| one.clone()),
+        many => crate::i18n::trf("notif.clip_n", &[("n", &many.len())]),
+    };
+    crate::notify::show_offer(crate::i18n::tr("notif.clip_title").into(), body, crate::i18n::tr("notif.clip_button").into(), links.join("\n"));
+}
+
 /// Links from a dropped file: an internet shortcut's URL, or the links in a text file.
 fn links_in_file(path: &std::path::Path) -> Vec<String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

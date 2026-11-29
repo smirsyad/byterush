@@ -305,6 +305,36 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// When launched at sign-in, start in the tray instead of showing the window.
     pub start_minimized: bool,
+    /// Where the window was (last normal position and size, in points) and whether it was
+    /// maximized, restored at the next start.
+    pub window: Option<WindowPlacement>,
+    /// Remove finished downloads from the list after this many days (0 = never). Files stay.
+    pub auto_clear_days: u32,
+    /// The first-run checklist on the empty list was completed or skipped.
+    pub onboarding_done: bool,
+    /// List columns after Name: order, widths and visibility. Empty = the default layout.
+    pub columns: Vec<ColumnPref>,
+    /// Smaller list rows (one line per download).
+    pub compact_rows: bool,
+    /// Offer to download links to files copied in other apps.
+    pub clipboard_watch: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColumnPref {
+    /// The column's translation key, e.g. "col.size".
+    pub key: String,
+    pub width: f32,
+    pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -332,6 +362,12 @@ impl Default for Settings {
             desktop_notify: true,
             start_with_windows: false,
             start_minimized: true,
+            window: None,
+            auto_clear_days: 0,
+            onboarding_done: false,
+            columns: Vec::new(),
+            compact_rows: false,
+            clipboard_watch: false,
         }
     }
 }

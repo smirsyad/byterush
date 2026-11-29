@@ -3,14 +3,19 @@ use super::app::{status_color, Action, App, Filter, RowCache, RowData, SortKey};
 use super::theme::{self, Palette};
 use super::widgets::{self, paint_text, Icon, Kind};
 use crate::i18n::{tr, trf};
-use crate::model::Status;
+use crate::model::{ColumnPref, Status};
 use crate::util;
 use egui::{
-    pos2, vec2, Align2, CursorIcon, FontId, Id, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui,
+    pos2, vec2, Align2, CursorIcon, FontId, Id, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Ui,
 };
 
+/// Where the first-run checklist points for the browser extension.
+const EXTENSION_URL: &str = "https://github.com/smirsyad/byterush#browser-extension";
+
 const ROW_H: f32 = 52.0;
+/// Row height with Settings → Appearance → Compact list.
+const ROW_H_COMPACT: f32 = 38.0;
 const HEADER_H: f32 = 30.0;
 
 #[derive(Clone, Copy)]
@@ -21,28 +26,44 @@ pub(crate) struct Col {
     pub w: f32,
 }
 
-fn columns(width: f32) -> Vec<Col> {
-    let fixed: [(Option<SortKey>, &str, f32); 6] = [
-        (Some(SortKey::Size), "col.size", 108.0),
-        (Some(SortKey::Progress), "col.progress", 180.0),
-        (Some(SortKey::Speed), "col.speed", 96.0),
-        (None, "col.eta", 82.0),
-        (Some(SortKey::Status), "col.status", 122.0),
-        (Some(SortKey::Added), "col.added", 112.0),
-    ];
-    let show_added = width > 1000.0;
-    let fixed_sum: f32 = fixed
+/// The columns after Name, in their default order and widths.
+const COLUMN_DEFS: [(&str, Option<SortKey>, f32); 6] = [
+    ("col.size", Some(SortKey::Size), 108.0),
+    ("col.progress", Some(SortKey::Progress), 180.0),
+    ("col.speed", Some(SortKey::Speed), 96.0),
+    ("col.eta", None, 82.0),
+    ("col.status", Some(SortKey::Status), 122.0),
+    ("col.added", Some(SortKey::Added), 112.0),
+];
+const NAME_MIN_W: f32 = 170.0;
+
+/// The user's column layout, completed with any column it doesn't mention.
+pub(crate) fn column_prefs(saved: &[ColumnPref]) -> Vec<ColumnPref> {
+    let mut out: Vec<ColumnPref> = saved.iter().filter(|p| COLUMN_DEFS.iter().any(|d| d.0 == p.key)).cloned().collect();
+    for (key, _, w) in COLUMN_DEFS {
+        if !out.iter().any(|p| p.key == key) {
+            out.push(ColumnPref { key: key.to_string(), width: w, visible: true });
+        }
+    }
+    out
+}
+
+/// Name first (it takes the remaining width), then the visible columns in the user's order.
+/// When the window is too narrow, columns are dropped from the end.
+fn columns(width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
+    let mut used: Vec<(&'static str, Option<SortKey>, f32)> = prefs
         .iter()
-        .filter(|c| show_added || c.1 != "col.added")
-        .map(|c| c.2)
-        .sum();
-    let name_w = (width - fixed_sum - 30.0).max(170.0);
+        .filter(|p| p.visible)
+        .filter_map(|p| COLUMN_DEFS.iter().find(|d| d.0 == p.key).map(|d| (d.0, d.1, p.width)))
+        .collect();
+    while !used.is_empty() && used.iter().map(|c| c.2).sum::<f32>() + 30.0 + NAME_MIN_W > width {
+        used.pop();
+    }
+    let fixed: f32 = used.iter().map(|c| c.2).sum();
+    let name_w = (width - fixed - 30.0).max(NAME_MIN_W);
     let mut cols = vec![Col { key: Some(SortKey::Name), title: "col.name", x: 16.0, w: name_w }];
     let mut x = 16.0 + name_w;
-    for (key, title, w) in fixed {
-        if !show_added && title == "col.added" {
-            continue;
-        }
+    for (title, key, w) in used {
         cols.push(Col { key, title, x, w });
         x += w;
     }
@@ -53,8 +74,13 @@ impl App {
     pub(crate) fn list(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
-        let cols = columns(ui.available_width());
-        self.header(ui, pal, &cols);
+        let prefs = self.col_override.clone().unwrap_or_else(|| column_prefs(&self.settings.columns));
+        let cols = columns(ui.available_width(), &prefs);
+        let row_h = if self.settings.compact_rows { ROW_H_COMPACT } else { ROW_H };
+        if self.filter == Filter::Completed && !cache.visible.is_empty() {
+            self.finished_bar(ui, pal, cache);
+        }
+        self.header(ui, pal, &cols, &prefs);
 
         let n = cache.visible.len();
         if n == 0 {
@@ -67,19 +93,19 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let width = ui.available_width();
-                // Rows only shrink while a removal animates; otherwise every row is ROW_H tall and
+                // Rows only shrink while a removal animates; otherwise every row is row_h tall and
                 // the on-screen range can be computed directly instead of walking the whole list.
                 let heights: Option<Vec<f32>> = (!self.removing.is_empty()).then(|| {
-                    cache.visible.iter().map(|&i| ROW_H * (1.0 - self.removal_t(cache.rows[i].id, now))).collect()
+                    cache.visible.iter().map(|&i| row_h * (1.0 - self.removal_t(cache.rows[i].id, now))).collect()
                 });
-                let total = heights.as_ref().map_or(n as f32 * ROW_H, |h| h.iter().sum()) + 12.0;
+                let total = heights.as_ref().map_or(n as f32 * row_h, |h| h.iter().sum()) + 12.0;
                 let (area, bg) = ui.allocate_exact_size(vec2(width, total), Sense::CLICK);
                 if bg.clicked() {
                     self.selected.clear();
                 }
                 if let Some(target) = self.scroll_to.take() {
                     if let Some(k) = cache.visible_ids.iter().position(|id| *id == target) {
-                        let row = Rect::from_min_size(area.min + vec2(0.0, k as f32 * ROW_H), vec2(width, ROW_H));
+                        let row = Rect::from_min_size(area.min + vec2(0.0, k as f32 * row_h), vec2(width, row_h));
                         ui.scroll_to_rect(row, None);
                     }
                 }
@@ -100,10 +126,10 @@ impl App {
                 };
                 match &heights {
                     None => {
-                        let first = ((lo / ROW_H).floor().max(0.0) as usize).min(n);
-                        let last = ((hi / ROW_H).ceil().max(0.0) as usize).min(n);
+                        let first = ((lo / row_h).floor().max(0.0) as usize).min(n);
+                        let last = ((hi / row_h).ceil().max(0.0) as usize).min(n);
                         for k in first..last {
-                            draw(k, k as f32 * ROW_H, ROW_H, self, ui);
+                            draw(k, k as f32 * row_h, row_h, self, ui);
                         }
                     }
                     Some(h) => {
@@ -117,30 +143,67 @@ impl App {
                     }
                 }
             });
+        // A finished row was dragged: hand its file to Windows' drag and drop.
+        if let Some(id) = self.drag_out.take() {
+            self.start_drag_out(id, cache);
+        }
     }
 
-    fn header(&mut self, ui: &mut Ui, pal: &Palette, cols: &[Col]) {
+    fn header(&mut self, ui: &mut Ui, pal: &Palette, cols: &[Col], prefs: &[ColumnPref]) {
         let ctx = ui.ctx().clone();
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
+        let (rect, bar) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::CLICK);
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0f32, pal.border));
+        // Right-click the header: show or hide columns, or reset the layout.
+        bar.context_menu(|ui| self.column_menu(ui, prefs));
+        let mut new_prefs: Option<Vec<ColumnPref>> = None;
+        let mut released = false;
+        let mut grips: Vec<(Rect, Col)> = Vec::new();
         for c in cols {
             let r = Rect::from_min_size(pos2(rect.left() + c.x, rect.top()), vec2(c.w, HEADER_H));
-            let Some(key) = c.key else {
-                paint_text(ui.painter(), pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, tr(c.title), 12.0, pal.text_faint, c.w);
-                continue;
-            };
             let id = Id::new(("hdr", c.title));
-            let resp = ui.interact(r, id, Sense::click());
-            if resp.clicked() {
+            let movable = c.title != "col.name";
+            // Drag a header to reorder it; click it to sort.
+            let resp = ui.interact(r, id, if movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
+            resp.context_menu(|ui| self.column_menu(ui, prefs));
+            if let (Some(key), true) = (c.key, resp.clicked()) {
                 if self.sort.0 == key {
                     self.sort.1 = !self.sort.1;
                 } else {
                     self.sort = (key, key == SortKey::Name);
                 }
             }
+            if movable && resp.dragged() {
+                if let Some(px) = resp.interact_pointer_pos().map(|p| p.x - rect.left()) {
+                    // Move this column to where the pointer is among the visible ones.
+                    let mut order = new_prefs.clone().unwrap_or_else(|| prefs.to_vec());
+                    let from = order.iter().position(|p| p.key == c.title);
+                    let target = cols.iter().skip(1).find(|o| px >= o.x && px < o.x + o.w).map(|o| o.title);
+                    if let (Some(from), Some(t)) = (from, target) {
+                        if t != c.title {
+                            if let Some(to) = order.iter().position(|p| p.key == t) {
+                                let item = order.remove(from);
+                                order.insert(to, item);
+                                new_prefs = Some(order);
+                            }
+                        }
+                    }
+                }
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            }
+            released |= resp.drag_stopped();
+            let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered() || resp.dragged(), 16.0);
+            if resp.dragged() {
+                ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 6.0, fade(pal.row_hover, 1.4));
+            }
+            let Some(key) = c.key else {
+                paint_text(ui.painter(), pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, tr(c.title), 12.0, lerp_color(pal.text_faint, pal.text, hover), c.w);
+                if movable {
+                    grips.push((r, *c));
+                }
+                continue;
+            };
             let active = self.sort.0 == key;
-            let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered(), 16.0);
             let act = anim::bool_anim(&ctx, id.with("a"), active, 12.0);
             let col = lerp_color(pal.text_faint, pal.text, hover.max(act));
             let title_rect = paint_text(ui.painter(), pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, tr(c.title), 12.0, col, c.w - 20.0);
@@ -154,14 +217,98 @@ impl App {
                 ui.painter()
                     .add(Shape::convex_polygon(pts, fade(pal.accent, act), Stroke::NONE));
             }
+            if movable {
+                grips.push((r, *c));
+            }
         }
+        // Resize grips last, so they sit above the neighbouring header they overlap.
+        for (r, c) in grips {
+            released |= self.column_resize_handle(ui, pal, r, &c, prefs, &mut new_prefs);
+        }
+        if let Some(p) = new_prefs {
+            self.col_override = Some(p);
+        }
+        if released {
+            if let Some(p) = self.col_override.take() {
+                let mut s = self.settings.clone();
+                s.columns = p;
+                self.engine.update_settings(s);
+            }
+        }
+    }
+
+    /// The grip on a column's right edge. Returns true when a resize ends.
+    fn column_resize_handle(&mut self, ui: &mut Ui, pal: &Palette, r: Rect, c: &Col, prefs: &[ColumnPref], new_prefs: &mut Option<Vec<ColumnPref>>) -> bool {
+        let grip = Rect::from_center_size(pos2(r.right(), r.center().y), vec2(8.0, HEADER_H));
+        let resp = ui.interact(grip, Id::new(("hdr_resize", c.title)), Sense::DRAG);
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            ui.painter().vline(r.right(), r.y_range().shrink(7.0), Stroke::new(2.0f32, fade(pal.accent, 0.8)));
+        }
+        if resp.dragged() {
+            let dx = resp.drag_delta().x;
+            let mut order = new_prefs.clone().or_else(|| self.col_override.clone()).unwrap_or_else(|| prefs.to_vec());
+            if let Some(p) = order.iter_mut().find(|p| p.key == c.title) {
+                p.width = (p.width + dx).clamp(56.0, 420.0);
+            }
+            *new_prefs = Some(order);
+        }
+        resp.drag_stopped()
+    }
+
+    /// Right-click menu of the list header.
+    fn column_menu(&mut self, ui: &mut Ui, prefs: &[ColumnPref]) {
+        ui.set_min_width(190.0);
+        let mut changed = None;
+        for (i, p) in prefs.iter().enumerate() {
+            let mut on = p.visible;
+            if ui.checkbox(&mut on, tr(COLUMN_DEFS.iter().find(|d| d.0 == p.key).map(|d| d.0).unwrap_or("col.name"))).changed() {
+                let mut v = prefs.to_vec();
+                v[i].visible = on;
+                changed = Some(v);
+            }
+        }
+        ui.separator();
+        if ui.button(tr("col.reset")).clicked() {
+            changed = Some(Vec::new());
+            ui.close_menu();
+        }
+        if let Some(v) = changed {
+            let mut s = self.settings.clone();
+            s.columns = v;
+            self.engine.update_settings(s);
+        }
+    }
+
+    /// Drags finished files out of the window: the dragged row, plus the other selected
+    /// finished rows when it is part of the selection.
+    fn start_drag_out(&mut self, id: u64, cache: &RowCache) {
+        let ids: Vec<u64> = if self.selected.contains(&id) { self.selected.iter().copied().collect() } else { vec![id] };
+        let mut paths: Vec<std::path::PathBuf> = vec![];
+        if let Some(r) = cache.row(id) {
+            paths.push(r.rec.path());
+        }
+        for other in ids.into_iter().filter(|o| *o != id) {
+            if let Some(r) = cache.row(other).filter(|r| r.rec.status == Status::Completed) {
+                paths.push(r.rec.path());
+            }
+        }
+        crate::win32::drag_files_out(&paths);
+        // The drag's own input loop swallowed the mouse release; tell egui the button is up.
+        crate::win32::post_mouse_release();
     }
 
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, ui: &mut Ui, pal: &Palette, row: &RowData, rect: Rect, cols: &[Col], now: f64, visible_ids: &[u64]) {
         let ctx = ui.ctx().clone();
         let id = Id::new(("row", row.id));
-        let resp = ui.interact(rect, id, Sense::CLICK);
+        // Finished rows can be dragged out of the window as files.
+        let finished = row.rec.status == Status::Completed;
+        let resp = ui.interact(rect, id, if finished { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
+        if finished && resp.drag_started() {
+            self.drag_out = Some(row.id);
+        }
+        let compact = self.settings.compact_rows;
         let seen = self.seen.get(&row.id).copied().unwrap_or(0.0);
         let appear = anim::ease_out_cubic(anim::progress(now, seen, 0.5));
         if appear < 1.0 {
@@ -205,8 +352,13 @@ impl App {
                     let ccol = theme::category_color(cat);
                     let ic = pos2(x(c) + 18.0, cy);
                     let grow = 1.0 + hover * 0.06;
-                    widgets::icon_disc(&painter, ic, 16.0 * grow, cat.icon(), ccol, alpha);
+                    widgets::icon_disc(&painter, ic, if compact { 12.0 } else { 16.0 } * grow, cat.icon(), ccol, alpha);
                     let tx = x(c) + 44.0;
+                    if compact {
+                        // One line: the name (a failure shows in the status column).
+                        paint_text(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 52.0);
+                        continue;
+                    }
                     paint_text(&painter, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &row.rec.file_name, 14.0, text, c.w - 52.0);
                     let (sub, sub_col) = match &row.rec.status {
                         Status::Failed(e) => (e.clone(), fade(pal.danger, alpha)),
@@ -217,6 +369,9 @@ impl App {
                 "col.size" => {
                     let dl = row.downloaded;
                     match row.rec.total_size {
+                        Some(t) if compact => {
+                            paint_text(&painter, at(c, 0.0), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
+                        }
                         Some(t) => {
                             paint_text(&painter, at(c, -8.0), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
                             if row.rec.status != Status::Completed && dl > 0 {
@@ -285,12 +440,27 @@ impl App {
             }
             buttons.push((Icon::Folder, tr("menu.folder"), Action::OpenFolder(row.id)));
             buttons.push((Icon::Remove, tr("menu.remove"), Action::Remove(vec![row.id])));
-            let (size, gap) = (30.0, 2.0);
+            let (size, gap) = (if compact { 26.0 } else { 30.0 }, 2.0);
             let inner = buttons.len() as f32 * size + (buttons.len() - 1) as f32 * gap;
             let right = r.right() - 10.0;
-            let pill = Rect::from_min_max(pos2(right - inner - 5.0, cy - size / 2.0 - 4.0), pos2(right + 5.0, cy + size / 2.0 + 4.0))
+            let pad = if compact { 3.0 } else { 4.0 };
+            let pill = Rect::from_min_max(pos2(right - inner - 5.0, cy - size / 2.0 - pad), pos2(right + 5.0, cy + size / 2.0 + pad))
                 .translate(vec2((1.0 - act) * 10.0, 0.0));
             let a = act * alpha;
+            // Under the pill, a fade to the row's own background hides whichever column is there.
+            let row_bg = over(fade(bg, alpha), pal.bg);
+            let solid = Rect::from_min_max(pos2(pill.left() - 4.0, r.top()), r.max);
+            let ramp = Rect::from_min_max(pos2(solid.left() - 32.0, r.top()), pos2(solid.left(), r.bottom()));
+            let mut mesh = egui::Mesh::default();
+            let (clear, full) = (fade(row_bg, 0.0), fade(row_bg, act));
+            mesh.colored_vertex(ramp.left_top(), clear);
+            mesh.colored_vertex(ramp.right_top(), full);
+            mesh.colored_vertex(ramp.right_bottom(), full);
+            mesh.colored_vertex(ramp.left_bottom(), clear);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(Shape::mesh(mesh));
+            painter.rect_filled(solid, egui::CornerRadius { nw: 0, sw: 0, ne: 10, se: 10 }, full);
             painter.rect_filled(pill.translate(vec2(0.0, 2.0)), 11.0, fade(pal.shadow, 0.3 * a));
             painter.rect_filled(pill, 11.0, fade(pal.surface2, a));
             painter.rect_stroke(pill, 11.0, Stroke::new(1.0f32, fade(pal.border, a)), StrokeKind::Inside);
@@ -387,6 +557,10 @@ impl App {
             self.actions.push(Action::Pause(ids.clone()));
             ui.close_menu();
         }
+        if !completed && !row.running && ui.button(format!("✏  {}", tr("menu.refresh"))).clicked() {
+            self.actions.push(Action::RefreshLink(row.id));
+            ui.close_menu();
+        }
         if !row.running && ui.button(format!("🔄  {}", tr("menu.again"))).clicked() {
             self.actions.push(Action::Restart(ids.clone()));
             ui.close_menu();
@@ -416,7 +590,114 @@ impl App {
         }
     }
 
+    /// Above the Completed view: how many there are, and a button to clear them from the list
+    /// (files stay; Undo on the notification).
+    fn finished_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
+        let n = cache.visible.len();
+        ui.horizontal(|ui| {
+            ui.set_height(44.0);
+            ui.add_space(12.0);
+            let text = if n == 1 { tr("list.finished_one").to_string() } else { trf("list.finished_n", &[("n", &n)]) };
+            ui.label(RichText::new(text).size(13.0).color(pal.text_dim));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                if widgets::button(ui, pal, tr("list.clear"), Kind::Secondary, true).clicked() {
+                    self.actions.push(Action::Remove(cache.visible_ids.to_vec()));
+                }
+            });
+        });
+    }
+
+    /// First run, while the list is empty: a short, optional setup checklist.
+    fn onboarding(&mut self, ui: &mut Ui, pal: &Palette, now: f64) {
+        let area = ui.available_rect_before_wrap();
+        let card = Rect::from_center_size(area.center(), vec2(540.0f32.min(area.width() - 32.0), 404.0));
+        let painter = ui.painter().clone();
+        painter.rect_filled(card.translate(vec2(0.0, 6.0)), 18.0, fade(pal.shadow, 0.35));
+        painter.rect_filled(card, 16.0, pal.surface);
+        painter.rect_stroke(card, 16.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+        let t = if anim::enabled() { now } else { 0.0 };
+        widgets::paint_logo(&painter, Rect::from_center_size(pos2(card.center().x, card.top() + 50.0), vec2(52.0, 52.0)), t, 0.0);
+        painter.text(pos2(card.center().x, card.top() + 96.0), Align2::CENTER_CENTER, tr("ob.title"), FontId::proportional(20.0), pal.text);
+        painter.text(pos2(card.center().x, card.top() + 122.0), Align2::CENTER_CENTER, tr("ob.sub"), FontId::proportional(13.0), pal.text_dim);
+
+        let ext = self.engine.extension_seen();
+        let mut s = self.settings.clone();
+        let mut changed = false;
+        let (rows_top, row_h) = (card.top() + 148.0, 62.0);
+        for k in 0..3 {
+            let r = Rect::from_min_size(pos2(card.left() + 20.0, rows_top + k as f32 * row_h), vec2(card.width() - 40.0, row_h - 8.0));
+            painter.rect_filled(r, 10.0, pal.surface2);
+            let done = match k {
+                0 => ext,
+                1 => false,
+                _ => s.start_with_windows,
+            };
+            let mc = pos2(r.left() + 24.0, r.center().y);
+            widgets::dot(&painter, mc, 12.0, if done { fade(pal.success, 0.2) } else { pal.accent_soft });
+            let mark = if done { "✔".to_string() } else { (k + 1).to_string() };
+            painter.text(mc, Align2::CENTER_CENTER, mark, FontId::proportional(12.5), if done { pal.success } else { pal.accent });
+            let (title, sub) = match k {
+                0 => (tr("ob.ext"), tr("ob.ext_sub").to_string()),
+                1 => (tr("ob.folder"), s.download_dir.display().to_string()),
+                _ => (tr("set.startup"), tr("ob.startup_sub").to_string()),
+            };
+            // Room for the row's control: a button, or just a toggle.
+            let ctl_w = match k {
+                0 if ext => 90.0,
+                0 => 150.0,
+                1 => 110.0,
+                _ => 64.0,
+            };
+            let (tx, text_w) = (r.left() + 48.0, r.width() - 48.0 - ctl_w - 12.0);
+            paint_text(&painter, pos2(tx, r.center().y - 9.0), Align2::LEFT_CENTER, title, 14.0, pal.text, text_w);
+            paint_text(&painter, pos2(tx, r.center().y + 10.0), Align2::LEFT_CENTER, &sub, 11.5, pal.text_dim, text_w);
+            let ctl = Rect::from_min_max(pos2(r.right() - 12.0 - ctl_w, r.top()), pos2(r.right() - 12.0, r.bottom()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| match k {
+                0 if ext => {
+                    ui.label(RichText::new(tr("ob.ext_ok")).size(12.5).color(pal.success));
+                }
+                0 => {
+                    if widgets::button(ui, pal, tr("ob.ext_get"), Kind::Secondary, true).clicked() {
+                        let _ = open::that(EXTENSION_URL);
+                    }
+                }
+                1 => {
+                    if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().set_directory(&s.download_dir).pick_folder() {
+                            s.download_dir = p;
+                            changed = true;
+                        }
+                    }
+                }
+                _ => {
+                    if widgets::toggle(ui, pal, &mut s.start_with_windows).changed() {
+                        changed = true;
+                    }
+                }
+            });
+        }
+        let fy = rows_top + 3.0 * row_h + 18.0;
+        let footer = Rect::from_min_max(pos2(card.left() + 20.0, fy), pos2(card.right() - 20.0, fy + 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            if widgets::button(ui, pal, &format!("+  {}", tr("ob.add")), Kind::Primary, true).clicked() {
+                self.actions.push(Action::OpenAdd);
+            }
+            if widgets::button(ui, pal, tr("ob.skip"), Kind::Ghost, true).clicked() {
+                s.onboarding_done = true;
+                changed = true;
+            }
+        });
+        if changed {
+            self.engine.update_settings(s);
+        }
+    }
+
     fn empty_state(&mut self, ui: &mut Ui, pal: &Palette, now: f64) {
+        if !self.settings.onboarding_done && self.filter == Filter::All && self.search.is_empty() {
+            self.onboarding(ui, pal, now);
+            return;
+        }
         let rect = ui.available_rect_before_wrap();
         let ctx = ui.ctx().clone();
         let c = rect.center() - vec2(0.0, 50.0);
@@ -458,4 +739,11 @@ impl App {
         }
         let _: Pos2 = c;
     }
+}
+
+/// `top` drawn over `bottom` (both premultiplied), as one opaque-equivalent colour.
+fn over(top: egui::Color32, bottom: egui::Color32) -> egui::Color32 {
+    let k = 1.0 - top.a() as f32 / 255.0;
+    let ch = |t: u8, b: u8| (t as f32 + b as f32 * k).round().min(255.0) as u8;
+    egui::Color32::from_rgba_premultiplied(ch(top.r(), bottom.r()), ch(top.g(), bottom.g()), ch(top.b(), bottom.b()), ch(top.a(), bottom.a()))
 }

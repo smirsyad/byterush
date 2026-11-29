@@ -205,6 +205,122 @@ mod imp {
         TASKBAR_LAST.with(|l| l.set((state, done, total)));
     }
 
+    static ON_CLIPBOARD: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+    /// Runs `f` (on the UI thread) whenever the clipboard changes.
+    pub fn on_clipboard_change(f: impl Fn() + Send + Sync + 'static) {
+        #[link(name = "user32")]
+        extern "system" {
+            fn AddClipboardFormatListener(hwnd: isize) -> i32;
+        }
+        if ON_CLIPBOARD.set(Box::new(f)).is_ok() {
+            if let Some(h) = main() {
+                unsafe { AddClipboardFormatListener(h) };
+            }
+        }
+    }
+
+    /// The clipboard's text, if it holds any.
+    pub fn clipboard_text() -> Option<String> {
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: isize) -> i32;
+            fn CloseClipboard() -> i32;
+            fn GetClipboardData(format: u32) -> *mut core::ffi::c_void;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(h: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+            fn GlobalUnlock(h: *mut core::ffi::c_void) -> i32;
+            fn GlobalSize(h: *mut core::ffi::c_void) -> usize;
+        }
+        const CF_UNICODETEXT: u32 = 13;
+        let h = main()?;
+        unsafe {
+            // Another app may still hold the clipboard right after changing it.
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(h) != 0 {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if !opened {
+                return None;
+            }
+            let data = GetClipboardData(CF_UNICODETEXT);
+            let text = if data.is_null() {
+                None
+            } else {
+                let p = GlobalLock(data) as *const u16;
+                if p.is_null() {
+                    None
+                } else {
+                    let n = GlobalSize(data) / 2;
+                    let units = std::slice::from_raw_parts(p, n);
+                    let len = units.iter().position(|u| *u == 0).unwrap_or(n);
+                    let s = String::from_utf16_lossy(&units[..len]);
+                    GlobalUnlock(data);
+                    Some(s)
+                }
+            };
+            CloseClipboard();
+            text
+        }
+    }
+
+    /// Drags files out of the window (to Explorer, chat apps, editors) with the shell's own data
+    /// object, as if dragged from Explorer. All files must be in one folder. Blocks until the
+    /// drop. Copy and link only: moving would take the file away from under ByteRush.
+    pub fn drag_files_out(paths: &[std::path::PathBuf]) -> bool {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHParseDisplayName(name: *const u16, bc: *mut core::ffi::c_void, pidl: *mut *mut core::ffi::c_void, sfgao_in: u32, sfgao_out: *mut u32) -> i32;
+            fn ILClone(pidl: *const core::ffi::c_void) -> *mut core::ffi::c_void;
+            fn ILRemoveLastID(pidl: *mut core::ffi::c_void) -> i32;
+            fn ILFindLastID(pidl: *const core::ffi::c_void) -> *mut core::ffi::c_void;
+            fn ILFree(pidl: *mut core::ffi::c_void);
+            fn SHCreateDataObject(folder: *const core::ffi::c_void, count: u32, children: *const *const core::ffi::c_void, inner: *mut core::ffi::c_void, iid: *const Guid, out: *mut *mut core::ffi::c_void) -> i32;
+            fn SHDoDragDrop(hwnd: isize, data: *mut core::ffi::c_void, source: *mut core::ffi::c_void, effects: u32, effect: *mut u32) -> i32;
+        }
+        const IID_IDATAOBJECT: Guid = Guid(0x0000_010E, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        const DROPEFFECT_COPY: u32 = 1;
+        const DROPEFFECT_LINK: u32 = 4;
+        let Some(h) = main() else { return false };
+        let Some(dir) = paths.first().and_then(|p| p.parent()).map(|d| d.to_path_buf()) else { return false };
+        unsafe {
+            let mut full = Vec::new();
+            for p in paths.iter().filter(|p| p.parent() == Some(dir.as_path()) && p.is_file()) {
+                let w = wide(&p.display().to_string());
+                let mut pidl = std::ptr::null_mut();
+                if SHParseDisplayName(w.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, std::ptr::null_mut()) >= 0 && !pidl.is_null() {
+                    full.push(pidl);
+                }
+            }
+            if full.is_empty() {
+                return false;
+            }
+            let folder = ILClone(full[0]);
+            ILRemoveLastID(folder);
+            let children: Vec<*const core::ffi::c_void> = full.iter().map(|p| ILFindLastID(*p) as *const _).collect();
+            let mut data = std::ptr::null_mut();
+            let ok = SHCreateDataObject(folder, children.len() as u32, children.as_ptr(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut data) >= 0
+                && !data.is_null();
+            if ok {
+                let mut effect = 0u32;
+                SHDoDragDrop(h, data, std::ptr::null_mut(), DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+                // IUnknown::Release
+                vcall::<unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(data as isize, 2)(data);
+            }
+            ILFree(folder);
+            for p in full {
+                ILFree(p);
+            }
+            ok
+        }
+    }
+
     /// Asks the running copy to show its window (it may be minimized or in the tray).
     pub fn signal_running_instance() {
         const ASFW_ANY: u32 = u32::MAX;
@@ -255,8 +371,57 @@ mod imp {
         *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("ByteRush.TrayFix").as_ptr()) })
     }
 
+    /// Bumped when Windows reports a settings or colour change (accent colour included).
+    static SETTINGS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static ACCENT: std::sync::Mutex<(u64, Option<[[u8; 4]; 8]>)> = std::sync::Mutex::new((0, None));
+
+    /// Windows' accent palette (8 shades, lightest first; index 3 is the accent itself), re-read
+    /// after Windows reports a change.
+    pub fn accent_palette() -> Option<[[u8; 4]; 8]> {
+        let gen = SETTINGS_GEN.load(Ordering::Relaxed);
+        let mut cache = ACCENT.lock().unwrap();
+        if cache.0 != gen {
+            let read = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent")
+                .and_then(|k| k.get_raw_value("AccentPalette"))
+                .ok()
+                .filter(|v| v.bytes.len() >= 32)
+                .map(|v| std::array::from_fn(|i| [v.bytes[i * 4], v.bytes[i * 4 + 1], v.bytes[i * 4 + 2], v.bytes[i * 4 + 3]]));
+            *cache = (gen, read);
+        }
+        cache.1
+    }
+
+    /// Whether a window placement (in points) is on a connected monitor, so a saved position
+    /// from a monitor that has since been unplugged isn't restored off-screen.
+    pub fn on_screen(x: f32, y: f32, w: f32, _h: f32) -> bool {
+        #[repr(C)]
+        struct Rc {
+            l: i32,
+            t: i32,
+            r: i32,
+            b: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn MonitorFromRect(rc: *const Rc, flags: u32) -> isize;
+            fn GetDpiForSystem() -> u32;
+        }
+        let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        // The top strip of the window (where the title bar is) must be on some monitor.
+        let rc = Rc { l: (x * scale) as i32, t: (y * scale) as i32, r: ((x + w) * scale) as i32, b: ((y + 40.0) * scale) as i32 };
+        const MONITOR_DEFAULTTONULL: u32 = 0;
+        unsafe { MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != 0 }
+    }
+
     unsafe extern "system" fn session_wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
         const WM_SIZE: u32 = 0x0005;
+        const WM_SYSCOLORCHANGE: u32 = 0x0015;
+        const WM_SETTINGCHANGE: u32 = 0x001A;
+        const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
+        if matches!(msg, WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED) {
+            SETTINGS_GEN.fetch_add(1, Ordering::Relaxed);
+        }
         const SIZE_MINIMIZED: usize = 1;
         if msg == WM_SIZE && wparam != SIZE_MINIMIZED && IN_TRAY.load(Ordering::Relaxed) {
             // Restored while ByteRush thinks it is in the tray, by something else: undoing Show
@@ -268,6 +433,13 @@ mod imp {
         if msg == tray_fix_message() && msg != 0 {
             if IN_TRAY.load(Ordering::Relaxed) && !is_minimized() && is_visible() {
                 show();
+            }
+            return 0;
+        }
+        const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+        if msg == WM_CLIPBOARDUPDATE {
+            if let Some(f) = ON_CLIPBOARD.get() {
+                f();
             }
             return 0;
         }
@@ -410,6 +582,39 @@ mod imp {
         });
     }
 
+    /// After a drag out of the window: the drag's input loop swallowed the left button's
+    /// release, so post one (at the pointer) for the UI to see.
+    pub fn post_mouse_release() {
+        #[repr(C)]
+        struct Pt {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(p: *mut Pt) -> i32;
+            fn ScreenToClient(h: isize, p: *mut Pt) -> i32;
+        }
+        const WM_LBUTTONUP: u32 = 0x0202;
+        let Some(h) = main() else { return };
+        let mut p = Pt { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut p);
+            ScreenToClient(h, &mut p);
+            let lparam = ((p.y as u16 as isize) << 16) | (p.x as u16 as isize);
+            PostMessageW(h, WM_LBUTTONUP, 0, lparam);
+        }
+    }
+
+    /// Whether ByteRush's window is the active (foreground) window.
+    pub fn is_foreground() -> bool {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetForegroundWindow() -> isize;
+        }
+        main().is_some_and(|h| unsafe { GetForegroundWindow() } == h)
+    }
+
     /// Whether the main window is currently shown (eframe shows it after the first paint).
     pub fn is_visible() -> bool {
         #[link(name = "user32")]
@@ -443,6 +648,23 @@ mod imp {
     pub fn set_main_window(_: isize) {}
     pub fn main_window() -> Option<isize> {
         None
+    }
+    pub fn accent_palette() -> Option<[[u8; 4]; 8]> {
+        None
+    }
+    pub fn on_clipboard_change(_: impl Fn() + Send + Sync + 'static) {}
+    pub fn is_foreground() -> bool {
+        true
+    }
+    pub fn post_mouse_release() {}
+    pub fn clipboard_text() -> Option<String> {
+        None
+    }
+    pub fn drag_files_out(_: &[std::path::PathBuf]) -> bool {
+        false
+    }
+    pub fn on_screen(_x: f32, _y: f32, _w: f32, _h: f32) -> bool {
+        true
     }
     pub fn available() -> bool {
         false

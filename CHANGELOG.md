@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.5 (2026-11-29)
+
+- The window reopens where you left it: same size, position and maximized state (if that monitor is still connected).
+- Accent colour **Windows accent** (Settings → Appearance) follows the colour set in Windows, including when you change it there, with readable dark text on light accents.
+- **Clear list** above the Completed view removes finished downloads from the list (files stay; Undo on the notification), and Settings → General can remove them automatically after a day, a week or a month.
+- First run: the empty list shows a short, optional setup: browser extension (shows when it's connected), download folder and Start with Windows.
+- The status bar's text, speed arrow and separators sit on one line, and the text after the speed glides instead of jumping when the speed changes width.
+- **Refresh link…** (right-click a stopped or failed download): give it a new link when the old one expired. If the new link is the same file, the download continues from where it stopped; if not, ByteRush says why and offers to start over.
+- Drag finished downloads out of ByteRush into Explorer, chat apps or editors (files are copied, never moved).
+- Optional (Settings → General): when you copy a link to a file in another app, a notification offers to download it.
+- List columns: drag a header's edge to resize, drag a header to reorder, right-click the header to show or hide columns or reset them. Your layout is remembered.
+- **Compact list** (Settings → Appearance): one-line rows, so more downloads fit on screen.
+- Better contrast: text on light accent colours (emerald, sunset, cyan, light Windows accents) is now dark instead of white.
+
 ## 0.1.4 (2026-11-29)
 
 - The tray icon's tooltip shows the download status, for example "2 downloading · 45% · 3.2 MB/s", and keeps updating while ByteRush is in the tray. Screen readers read it on the icon.

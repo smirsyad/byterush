@@ -41,6 +41,68 @@ pub const ACCENTS: [(&str, Color32); 6] = [
     ("accent.cyan", Color32::from_rgb(6, 182, 212)),
 ];
 
+/// Text colour for content on an accent fill: white, or near-black on light accents (a
+/// Windows accent can be any colour), whichever has the higher WCAG contrast.
+pub fn on_color(fill: Color32) -> Color32 {
+    let lin = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * lin(fill.r()) + 0.7152 * lin(fill.g()) + 0.0722 * lin(fill.b());
+    let dark = Color32::from_rgb(24, 24, 27);
+    // Contrast with white is 1.05 / (l + 0.05); with the dark text, (l + 0.05) / ~0.059.
+    if 1.05 / (l + 0.05) >= (l + 0.05) / 0.059 { Color32::WHITE } else { dark }
+}
+
+/// Text colour on accent fills for a `Settings::accent` value. The Windows accent can be any
+/// colour, so it gets whichever contrasts more. The built-in accents keep white text unless
+/// white falls below 3:1 (emerald, sunset, cyan), where dark text reads much better.
+pub fn on_accent_for(index: usize, accent: Color32) -> Color32 {
+    if index == ACCENT_SYSTEM || white_contrast(accent) < 3.0 {
+        on_color(accent)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn luminance(c: Color32) -> f32 {
+    let lin = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+fn white_contrast(c: Color32) -> f32 {
+    1.05 / (luminance(c) + 0.05)
+}
+
+/// `Settings::accent` value that follows the Windows accent colour.
+pub const ACCENT_SYSTEM: usize = 99;
+
+/// Whether a theme is dark (`System` resolved with the OS setting).
+pub fn is_dark(id: ThemeId, system_dark: bool) -> bool {
+    let id = match id {
+        ThemeId::System if system_dark => ThemeId::Graphite,
+        ThemeId::System => ThemeId::Daylight,
+        other => other,
+    };
+    base(id).dark
+}
+
+/// The accent colour for a `Settings::accent` value. The Windows accent uses the shade WinUI
+/// apps use: a lighter one on dark themes, a darker one on light themes.
+pub fn accent_color(index: usize, dark: bool) -> Color32 {
+    if index == ACCENT_SYSTEM {
+        if let Some(p) = crate::win32::accent_palette() {
+            let c = if dark { p[1] } else { p[4] };
+            return Color32::from_rgb(c[0], c[1], c[2]);
+        }
+        return ACCENTS[0].1;
+    }
+    ACCENTS[index % ACCENTS.len()].1
+}
+
 macro_rules! for_fields {
     ($m:ident) => {
         $m!(bg, sidebar, surface, surface2, input, border, text, text_dim, text_faint, accent,

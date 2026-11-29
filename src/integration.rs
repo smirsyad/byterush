@@ -83,6 +83,14 @@ async fn handle(inner: Arc<Inner>, mut sock: TcpStream) -> std::io::Result<()> {
     let body_end = (head_end + content_len).min(buf.len());
     let body = String::from_utf8_lossy(&buf[head_end..body_end]).into_owned();
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    // Requests from the browser extension carry its origin (used by the first-run checklist).
+    let from_extension = head.split("\r\n").filter_map(|l| l.split_once(':')).any(|(k, v)| {
+        k.trim().eq_ignore_ascii_case("origin")
+            && (v.trim().starts_with("chrome-extension://") || v.trim().starts_with("moz-extension://"))
+    });
+    if from_extension {
+        inner.extension_seen.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let (status, payload): (&str, String) = match (method.as_str(), path) {
         ("OPTIONS", _) => ("204 No Content", String::new()),

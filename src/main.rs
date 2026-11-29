@@ -55,6 +55,10 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
+    // Reopen where it was: same size, position and maximized state, if still on a monitor.
+    if let Some(p) = engine.settings().window.filter(|p| p.w >= 600.0 && p.h >= 400.0 && win32::on_screen(p.x, p.y, p.w, p.h)) {
+        viewport = viewport.with_inner_size([p.w, p.h]).with_position([p.x, p.y]).with_maximized(p.maximized);
+    }
     let options = eframe::NativeOptions { viewport, renderer: pick_renderer(), ..Default::default() };
 
     let result = eframe::run_native(

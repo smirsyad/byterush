@@ -50,6 +50,19 @@ pub struct ProbeInfo {
     pub file_name: Option<String>,
 }
 
+/// Result of checking a new link for an existing download (`Engine::refresh_link`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkCheck {
+    Idle,
+    Checking,
+    /// Same file: the download continues from where it stopped.
+    Resumed,
+    /// A different file (sizes shown) or a server that can't continue; it can start over.
+    Different { new_size: Option<u64>, old_size: Option<u64> },
+    NotResumable,
+    Failed(String),
+}
+
 #[derive(Clone, Debug)]
 pub enum ProbeState {
     Idle,
@@ -216,6 +229,8 @@ pub struct Inner {
     /// Receives a summary of running downloads every tick while any run (tray tooltip).
     status: OnceLock<Box<dyn Fn(TransferSummary) + Send + Sync>>,
     status_active: AtomicBool,
+    /// The browser extension has talked to the integration endpoint this session.
+    pub(crate) extension_seen: AtomicBool,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -299,6 +314,7 @@ impl Engine {
             attention: OnceLock::new(),
             status: OnceLock::new(),
             status_active: AtomicBool::new(false),
+            extension_seen: AtomicBool::new(false),
             data_file,
             integration: Mutex::new(IntegrationState::Disabled),
             integration_token: Mutex::new(None),
@@ -311,6 +327,11 @@ impl Engine {
 
     pub fn set_attention_handler(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.0.attention.set(Box::new(f));
+    }
+
+    /// Whether the browser extension has contacted ByteRush this session.
+    pub fn extension_seen(&self) -> bool {
+        self.0.extension_seen.load(Relaxed)
     }
 
     /// Called from the engine's tick (every 500 ms, any thread) while downloads run, and once
@@ -588,6 +609,66 @@ impl Engine {
         });
     }
 
+    /// Points a stopped or failed download at a new link (an expired one, typically) and
+    /// continues it, if the new link serves the same file: same size, with range support.
+    /// Otherwise `slot` says why, and `replace_link` can start it over from the new link.
+    pub fn refresh_link(&self, id: u64, url: String, slot: Arc<Mutex<LinkCheck>>) {
+        *slot.lock() = LinkCheck::Checking;
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            let inner = engine.0.clone();
+            let Some(item) = inner.find(id) else {
+                *slot.lock() = LinkCheck::Failed("download not found".into());
+                return;
+            };
+            let (headers, old_size) = {
+                let r = item.rec.lock();
+                (r.headers.clone(), r.total_size)
+            };
+            let probe = tokio::time::timeout(Duration::from_secs(20), probe_adaptive(&inner.client, &url, &headers))
+                .await
+                .map_err(|_| anyhow!("timed out"))
+                .and_then(|r| r);
+            let outcome = match probe {
+                Err(e) => LinkCheck::Failed(short_error(&e)),
+                Ok((info, _)) if old_size.is_some() && info.size != old_size => {
+                    LinkCheck::Different { new_size: info.size, old_size }
+                }
+                Ok((info, _)) if !info.resumable => LinkCheck::NotResumable,
+                Ok((_, working)) => {
+                    if item.is_running() {
+                        LinkCheck::Failed("the download is running".into())
+                    } else {
+                        {
+                            let mut r = item.rec.lock();
+                            r.url = url;
+                            r.headers = working;
+                            if matches!(r.status, Status::Failed(_)) {
+                                r.status = Status::Stopped;
+                            }
+                        }
+                        item.touch();
+                        inner.mark_dirty();
+                        engine.start(id);
+                        LinkCheck::Resumed
+                    }
+                }
+            };
+            *slot.lock() = outcome;
+            inner.repaint();
+        });
+    }
+
+    /// Starts a download over from a new link (when the old file can't be continued).
+    pub fn replace_link(&self, id: u64, url: String) {
+        let Some(item) = self.0.find(id) else { return };
+        if item.is_running() {
+            return;
+        }
+        item.rec.lock().url = url;
+        self.restart(id);
+    }
+
     pub fn shutdown(&self) {
         for item in self.0.items.read().iter() {
             if let Some(t) = item.task.lock().as_ref() {
@@ -798,6 +879,29 @@ impl Inner {
         }
     }
 
+    /// Removes finished downloads older than `auto_clear_days` from the list (files are kept).
+    fn tick_cleanup(&self) {
+        let days = self.settings.read().auto_clear_days;
+        if days == 0 {
+            return;
+        }
+        let cutoff = util::now_unix() - days as i64 * 86_400;
+        let removed = {
+            let mut items = self.items.write();
+            let before = items.len();
+            items.retain(|i| {
+                let r = i.rec.lock();
+                !(r.status == Status::Completed && r.completed_at.is_some_and(|t| t < cutoff))
+            });
+            before - items.len()
+        };
+        if removed > 0 {
+            crate::perf::note(&format!("auto-cleanup removed {removed} finished downloads"));
+            self.generation.fetch_add(1, Relaxed);
+            self.mark_dirty();
+        }
+    }
+
     fn tick_schedule(self: &Arc<Self>) {
         use chrono::{Datelike, Local, Timelike};
         let now = Local::now();
@@ -873,6 +977,10 @@ async fn tick_loop(inner: Arc<Inner>) {
         last = now;
         crate::perf::time("engine.tick_queues", || inner.tick_queues());
         n += 1;
+        // Automatic cleanup of old finished downloads: shortly after start, then every minute.
+        if n % 120 == 6 {
+            inner.tick_cleanup();
+        }
         if n % 4 == 0 {
             inner.tick_schedule();
             // Structural changes are saved within 2 s; bare progress every 15 s, so a crash

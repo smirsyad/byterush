@@ -10,7 +10,7 @@ use crate::model::Status;
 use crate::util;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, CursorIcon, FontId, Id, LayerId, Layout, Order, Rect,
-    ResizeDirection, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, ViewportCommand,
+    ResizeDirection, Sense, Stroke, StrokeKind, TextEdit, Ui, ViewportCommand,
 };
 
 
@@ -332,34 +332,54 @@ impl App {
         let (active, waiting, done) = (c.active, c.waiting, c.done);
         let lit = anim::bool_anim(&ctx, Id::new("sb_lit"), active > 0, 8.0);
 
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("⬇").size(12.0).color(lerp_color(pal.text_faint, pal.accent, lit)));
-            ui.label(RichText::new(util::format_speed(shown as f64)).size(12.5).color(pal.text));
-            ui.label(RichText::new("·").color(pal.text_faint));
-            ui.label(
-                RichText::new(trf("sb.summary", &[("active", &active), ("queued", &waiting), ("done", &done)]))
-                    .size(12.0)
-                    .color(pal.text_dim),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (col, text, pulse) = match self.engine.integration_state() {
-                    IntegrationState::Listening(p) => (pal.success, trf("sb.int_on", &[("port", &p)]), true),
-                    IntegrationState::Starting => (pal.warning, tr("sb.int_starting").to_string(), true),
-                    IntegrationState::Disabled => (pal.text_faint, tr("sb.int_off").to_string(), false),
-                    IntegrationState::Failed(e) => (pal.danger, trf("sb.int_error", &[("error", &e)]), false),
-                };
-                ui.label(RichText::new(text).size(12.0).color(pal.text_dim));
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                let painter = ui.painter();
-                // The ring pulses only while downloads keep the app redrawing anyway. Requesting
-                // repaints just for this dot kept an idle app at ~30-60 fps (90% CPU with a long history).
-                if pulse && cache.any_running && anim::enabled() {
-                    let p = ((now * 0.8) % 1.0) as f32;
-                    widgets::dot(painter, r.center(), 3.5 + 5.0 * p, fade(col, 0.4 * (1.0 - p)));
-                }
-                widgets::dot(painter, r.center(), 3.5, col);
-            });
-        });
+        // Everything sits on one baseline: one text size, and the arrow, separator and status
+        // dot are drawn at the text's optical middle (separate labels in different sizes, and
+        // a symbol from a fallback font, each sat at a slightly different height).
+        let rect = ui.max_rect();
+        ui.allocate_rect(rect, Sense::hover());
+        let painter = ui.painter().clone();
+        let font = FontId::proportional(12.5);
+        let text_h = ctx.fonts(|f| f.row_height(&font));
+        let top = (rect.center().y - text_h / 2.0).round();
+        let mid = top + text_h * 0.55;
+        let mut x = rect.left();
+
+        let arrow = lerp_color(pal.text_faint, pal.accent, lit);
+        let stroke = Stroke::new(1.5f32, arrow);
+        let ax = x + 4.5;
+        painter.line_segment([pos2(ax, mid - 5.0), pos2(ax, mid + 3.5)], stroke);
+        painter.add(egui::Shape::line(vec![pos2(ax - 3.5, mid), pos2(ax, mid + 3.8), pos2(ax + 3.5, mid)], stroke));
+        x += 15.0;
+
+        let speed = painter.layout_no_wrap(util::format_speed(shown as f64), font.clone(), pal.text);
+        let speed_w = speed.size().x;
+        painter.galley(pos2(x, top), speed, pal.text);
+        // When the speed's width changes (e.g. "999 KB/s" -> "1.2 MB/s"), the rest glides over.
+        x = anim::smooth(&ctx, Id::new("sb_after_speed"), x + speed_w, 12.0);
+        let sep = painter.layout_no_wrap("  ·  ".into(), font.clone(), pal.text_faint);
+        let sep_w = sep.size().x;
+        painter.galley(pos2(x, top), sep, pal.text_faint);
+        x += sep_w;
+        let summary = trf("sb.summary", &[("active", &active), ("queued", &waiting), ("done", &done)]);
+        painter.galley(pos2(x, top), painter.layout_no_wrap(summary, font.clone(), pal.text_dim), pal.text_dim);
+
+        let (col, text, pulse) = match self.engine.integration_state() {
+            IntegrationState::Listening(p) => (pal.success, trf("sb.int_on", &[("port", &p)]), true),
+            IntegrationState::Starting => (pal.warning, tr("sb.int_starting").to_string(), true),
+            IntegrationState::Disabled => (pal.text_faint, tr("sb.int_off").to_string(), false),
+            IntegrationState::Failed(e) => (pal.danger, trf("sb.int_error", &[("error", &e)]), false),
+        };
+        let g = painter.layout_no_wrap(text, font, pal.text_dim);
+        let tx = rect.right() - g.size().x;
+        painter.galley(pos2(tx, top), g, pal.text_dim);
+        let dc = pos2(tx - 11.0, mid);
+        // The ring pulses only while downloads keep the app redrawing anyway. Requesting
+        // repaints just for this dot kept an idle app at ~30-60 fps (90% CPU with a long history).
+        if pulse && cache.any_running && anim::enabled() {
+            let p = ((now * 0.8) % 1.0) as f32;
+            widgets::dot(&painter, dc, 3.5 + 5.0 * p, fade(col, 0.4 * (1.0 - p)));
+        }
+        widgets::dot(&painter, dc, 3.5, col);
     }
 }
 
