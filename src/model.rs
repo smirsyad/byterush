@@ -334,6 +334,10 @@ pub struct Settings {
     pub clipboard_watch: bool,
     /// Save new downloads into subfolders by file type (Video, Music, Documents...).
     pub sort_by_type: bool,
+    /// Look for a newer ByteRush release on GitHub (at start, then daily).
+    pub check_updates: bool,
+    /// Interface zoom (Ctrl + / Ctrl - / Ctrl 0), 1.0 = 100%.
+    pub ui_zoom: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -385,6 +389,8 @@ impl Default for Settings {
             compact_rows: false,
             clipboard_watch: false,
             sort_by_type: false,
+            check_updates: true,
+            ui_zoom: 1.0,
         }
     }
 }

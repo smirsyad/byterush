@@ -1,7 +1,7 @@
 use super::anim::{self, fade, lerp_color};
 use super::theme::{self, Palette};
 use super::widgets::{self, paint_text, Kind};
-use crate::engine::{Engine, IntegrationState, ProbeState};
+use crate::engine::{Engine, IntegrationState, ProbeState, UpdateState};
 use crate::i18n::{tr, trf, Language};
 use crate::model::*;
 use crate::util;
@@ -94,7 +94,7 @@ const PRIVACY_URL: &str = "https://smirsyad.github.io/byterush/privacy-policy.ht
 const INSPIRATION_URL: &str = "https://github.com/amir1376/ab-download-manager";
 
 /// Settings → About: version, links, license and credits.
-fn about(ui: &mut Ui, pal: &Palette) {
+fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let (_, logo) = ui.allocate_space(vec2(52.0, 52.0));
@@ -111,6 +111,28 @@ fn about(ui: &mut Ui, pal: &Palette) {
     ui.add_space(10.0);
     ui.label(RichText::new(tr("about.tagline")).color(pal.text));
     ui.add_space(10.0);
+    // Updates: state of the last check, a button, and the automatic check switch.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let state = engine.update_state();
+        if let UpdateState::Available { version, url } = &state {
+            if widgets::button(ui, pal, &trf("upd.get", &[("v", version)]), Kind::Primary, true).clicked() {
+                let _ = open::that(url);
+            }
+        } else if widgets::button(ui, pal, tr("upd.check"), Kind::Secondary, state != UpdateState::Checking).clicked() {
+            engine.check_update_now();
+        }
+        let text = match &state {
+            UpdateState::Unknown => String::new(),
+            UpdateState::Checking => tr("upd.checking").to_string(),
+            UpdateState::UpToDate => tr("upd.latest").to_string(),
+            UpdateState::Available { version, .. } => trf("upd.available", &[("v", version)]),
+            UpdateState::Failed => tr("upd.failed").to_string(),
+        };
+        ui.label(RichText::new(text).size(12.5).color(pal.text_dim));
+    });
+    toggle_row(ui, pal, tr("upd.auto"), tr("upd.auto_sub"), &mut s.check_updates);
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         if widgets::button(ui, pal, tr("about.website"), Kind::Secondary, true).clicked() {
@@ -217,6 +239,8 @@ pub enum AddResult {
     None,
     Cancel,
     Add(AddRequest),
+    /// Show a download that is already in the list (and close the dialog).
+    Show(u64),
 }
 
 pub struct AddDialog {
@@ -237,6 +261,8 @@ pub struct AddDialog {
     headers: Headers,
     /// Settings for "sort by type", while it is on and the folder hasn't been changed by hand.
     sort: Option<Settings>,
+    /// The links last checked against the list, and the downloads that already have them.
+    dups: (String, Vec<(u64, String)>),
 }
 
 fn parse_urls(text: &str) -> Vec<String> {
@@ -266,6 +292,7 @@ impl AddDialog {
             card_since: 0.0,
             headers,
             sort: s.sort_by_type.then(|| s.clone()),
+            dups: (String::new(), Vec::new()),
         }
     }
 
@@ -331,6 +358,13 @@ impl AddDialog {
             }
         }
 
+        // Links already in the list (checked when the links change, not every frame).
+        let key = urls.join("\n");
+        if self.dups.0 != key {
+            let found = if urls.is_empty() { Vec::new() } else { engine.existing(&urls) };
+            self.dups = (key, found);
+        }
+
         let mut result = AddResult::None;
         let open = self.open;
         let out = modal(ctx, pal, Id::new("add_dialog"), open, 540.0, tr("add.title"), |ui| {
@@ -351,6 +385,20 @@ impl AddDialog {
             }
             ui.add_space(6.0);
             self.info_card(ui, pal, &urls, &probe, now);
+            if let Some((id, name)) = self.dups.1.first().cloned() {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let text = if self.dups.1.len() == 1 {
+                        trf("add.dup_one", &[("name", &name)])
+                    } else {
+                        trf("add.dup_many", &[("n", &self.dups.1.len())])
+                    };
+                    ui.label(RichText::new(text).size(12.0).color(pal.warning));
+                    if link(ui, pal, tr("add.dup_show")).clicked() {
+                        result = AddResult::Show(id);
+                    }
+                });
+            }
             if self.headers.iter().any(|(k, _)| k == "cookie") {
                 ui.label(RichText::new(format!("🍪  {}", tr("add.session"))).size(11.5).color(pal.text_dim));
             }
@@ -543,7 +591,7 @@ impl SettingsDialog {
                             1 => self.network(ui, pal),
                             2 => self.appearance(ui, pal),
                             3 => self.integration(ui, pal, engine),
-                            _ => about(ui, pal),
+                            _ => about(ui, pal, &mut self.s, engine),
                         }
                     });
             });
@@ -738,6 +786,16 @@ impl SettingsDialog {
         toggle_row(ui, pal, tr("set.compact"), tr("set.compact_sub"), &mut self.s.compact_titlebar);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.compact_rows"), tr("set.compact_rows_sub"), &mut self.s.compact_rows);
+        ui.add_space(8.0);
+        field_label(ui, pal, tr("set.zoom"));
+        ui.horizontal(|ui| {
+            let mut pct = (self.s.ui_zoom * 100.0).round();
+            if ui.add(Slider::new(&mut pct, 70.0..=160.0).step_by(10.0).suffix("%")).changed() {
+                self.s.ui_zoom = pct / 100.0;
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr("set.zoom_keys")).size(11.5).color(pal.text_faint));
+        });
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
         ui.add_space(6.0);
@@ -1207,5 +1265,101 @@ impl CloseDialog {
             return None;
         }
         res
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Download usage (opened from the line under the logo)
+// ---------------------------------------------------------------------------
+
+pub struct UsageDialog {
+    pub open: bool,
+    pub visible: bool,
+}
+
+impl UsageDialog {
+    pub fn new() -> Self {
+        Self { open: true, visible: true }
+    }
+
+    pub fn show(&mut self, ctx: &Context, pal: &Palette, engine: &Engine) {
+        let days = engine.usage_days(30);
+        let (today, month) = engine.usage();
+        let last30: u64 = days.iter().map(|d| d.1).sum();
+        let mut close = false;
+        let out = modal(ctx, pal, Id::new("usage_dialog"), self.open, 560.0, tr("usage.title"), |ui| {
+            // Three totals side by side.
+            let gap = 10.0;
+            let w = (ui.available_width() - gap * 2.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (label, v) in [(tr("usage.today"), today), (tr("usage.month"), month), (tr("usage.days30"), last30)] {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, 10.0, pal.surface2);
+                    p.rect_stroke(r, 10.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+                    paint_text(p, pos2(r.left() + 14.0, r.top() + 18.0), Align2::LEFT_CENTER, label, 12.0, pal.text_dim, w - 28.0);
+                    paint_text(p, pos2(r.left() + 14.0, r.top() + 42.0), Align2::LEFT_CENTER, &util::format_size(v), 19.0, pal.text, w - 28.0);
+                }
+            });
+            ui.add_space(14.0);
+
+            // Last 30 days, one bar per day; hover a bar for its date and amount.
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
+            let p = ui.painter();
+            let chart = Rect::from_min_max(pos2(rect.left(), rect.top() + 22.0), pos2(rect.right(), rect.bottom() - 20.0));
+            p.hline(chart.x_range(), chart.bottom() + 0.5, Stroke::new(1.0f32, pal.border));
+            let max = days.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f32;
+            let slot = chart.width() / days.len().max(1) as f32;
+            let hover_x = resp.hover_pos().map(|p| p.x);
+            let mut hovered = None;
+            for (i, (day, v)) in days.iter().enumerate() {
+                let x = chart.left() + i as f32 * slot;
+                let on = hover_x.is_some_and(|hx| hx >= x && hx < x + slot);
+                if on {
+                    hovered = Some((*day, *v, x + slot / 2.0));
+                }
+                if *v == 0 {
+                    continue;
+                }
+                let h = (*v as f32 / max * chart.height()).max(2.0);
+                let bar = Rect::from_min_max(pos2(x + slot * 0.18, chart.bottom() - h), pos2(x + slot * 0.82, chart.bottom()));
+                let last = i + 1 == days.len();
+                let col = if on || last { pal.accent } else { fade(pal.accent, 0.55) };
+                p.rect_filled(bar, 3.0, col);
+            }
+            if last30 == 0 {
+                paint_text(p, chart.center(), Align2::CENTER_CENTER, tr("usage.empty"), 13.0, pal.text_faint, chart.width());
+            }
+            let date = |d: chrono::NaiveDate| d.format("%b %-d").to_string();
+            if let (Some(first), Some(_)) = (days.first(), days.last()) {
+                paint_text(p, pos2(chart.left(), rect.bottom() - 8.0), Align2::LEFT_CENTER, &date(first.0), 11.5, pal.text_faint, 120.0);
+                paint_text(p, pos2(chart.right(), rect.bottom() - 8.0), Align2::RIGHT_CENTER, tr("usage.today"), 11.5, pal.text_faint, 120.0);
+            }
+            match hovered {
+                Some((day, v, x)) => {
+                    let text = format!("{}  ·  {}", date(day), util::format_size(v));
+                    let x = x.clamp(chart.left() + 70.0, chart.right() - 70.0);
+                    paint_text(p, pos2(x, rect.top() + 8.0), Align2::CENTER_CENTER, &text, 12.0, pal.text, 220.0);
+                }
+                None => {
+                    let peak = format!("{} {}", tr("usage.peak"), util::format_size(max as u64));
+                    paint_text(p, pos2(chart.left(), rect.top() + 8.0), Align2::LEFT_CENTER, &peak, 11.5, pal.text_faint, 240.0);
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("usage.note")).size(11.5).color(pal.text_faint));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, pal, tr("set.done"), Kind::Primary, true).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        self.visible = out.visible;
+        if close || close_requested(ctx, self.open, &out) {
+            self.open = false;
+        }
     }
 }

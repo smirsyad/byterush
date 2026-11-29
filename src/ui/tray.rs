@@ -3,7 +3,7 @@
 use crate::engine::{Engine, TransferSummary};
 use crate::i18n::{tr, trf};
 use std::cell::RefCell;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 thread_local! {
@@ -13,6 +13,10 @@ thread_local! {
 
 pub struct Tray {
     open: MenuItem,
+    pause_all: MenuItem,
+    resume_all: MenuItem,
+    recent: Submenu,
+    recent_items: RefCell<Vec<MenuItem>>,
     quit: MenuItem,
 }
 
@@ -20,9 +24,21 @@ impl Tray {
     /// Creates the tray icon. Must run on the UI thread; returns None if the system refuses.
     pub fn create(engine: Engine) -> Option<Self> {
         let open = MenuItem::with_id("open", tr("tray.open"), true, None);
+        let pause_all = MenuItem::with_id("pause_all", tr("tray.pause_all"), true, None);
+        let resume_all = MenuItem::with_id("resume_all", tr("tray.resume_all"), true, None);
+        let recent = Submenu::new(tr("tray.recent"), true);
         let quit = MenuItem::with_id("quit", tr("tray.quit"), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        menu.append_items(&[
+            &open,
+            &PredefinedMenuItem::separator(),
+            &pause_all,
+            &resume_all,
+            &recent,
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])
+        .ok()?;
         let img = image::load_from_memory(include_bytes!("../../extension/icons/icon-32.png")).ok()?.into_rgba8();
         let (w, h) = img.dimensions();
         let icon = Icon::from_rgba(img.into_raw(), w, h).ok()?;
@@ -49,21 +65,54 @@ impl Tray {
         }));
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.0.as_str() {
             "open" => crate::win32::show(),
+            "pause_all" => engine.pause_all(),
+            "resume_all" => engine.resume_all(),
             // Quit from the main window's message handler, not from inside this one.
             "quit" => {
                 if !crate::win32::request_quit() {
                     quit_now(&engine)
                 }
             }
-            _ => {}
+            id => {
+                if let Some(path) = id.strip_prefix("recent:").and_then(|n| n.parse().ok()).and_then(|n| engine.file_path(n)) {
+                    let _ = open::that(path);
+                }
+            }
         }));
-        Some(Self { open, quit })
+        let tray = Self { open, pause_all, resume_all, recent, recent_items: RefCell::new(Vec::new()), quit };
+        tray.set_recent(&[]);
+        Some(tray)
     }
 
     /// Updates the menu text after a language change.
     pub fn relabel(&self) {
         self.open.set_text(tr("tray.open"));
+        self.pause_all.set_text(tr("tray.pause_all"));
+        self.resume_all.set_text(tr("tray.resume_all"));
+        self.recent.set_text(tr("tray.recent"));
         self.quit.set_text(tr("tray.quit"));
+    }
+
+    /// Fills "Recent downloads" with the newest finished files (click one to open it).
+    pub fn set_recent(&self, files: &[(u64, String)]) {
+        let mut items = self.recent_items.borrow_mut();
+        for item in items.drain(..) {
+            let _ = self.recent.remove(&item);
+        }
+        for (id, name) in files {
+            // "&" marks a keyboard shortcut in Windows menus; "&&" shows one "&".
+            let mut label: String = name.chars().take(48).collect();
+            if name.chars().count() > 48 {
+                label.push('…');
+            }
+            items.push(MenuItem::with_id(format!("recent:{id}"), label.replace('&', "&&"), true, None));
+        }
+        if items.is_empty() {
+            items.push(MenuItem::with_id("recent:none", tr("tray.recent_none"), false, None));
+        }
+        for item in items.iter() {
+            let _ = self.recent.append(item);
+        }
     }
 }
 

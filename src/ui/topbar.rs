@@ -58,6 +58,15 @@ impl App {
             if ui.interact(hit, Id::new("brand_rush"), Sense::CLICK).clicked() {
                 self.start_rush(now);
             }
+            // The status line opens the usage page (registered last, so it wins over the logo's).
+            let usage_hit = Rect::from_min_size(pos2(text_x - 2.0, brand.center().y + 1.0), vec2(brand.right() - 10.0 - text_x, 17.0));
+            let r = ui
+                .interact(usage_hit, Id::new("brand_usage"), Sense::CLICK)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tr("usage.hint"));
+            if r.clicked() {
+                self.usage_dialog = Some(super::dialogs::UsageDialog::new());
+            }
             if tint.is_some() {
                 ctx.request_repaint();
             }

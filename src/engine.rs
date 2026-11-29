@@ -33,7 +33,22 @@ pub enum Event {
     QueueFinished(String),
     SchedulerStarted(String),
     SchedulerStopped(String),
+    /// The update check found a newer release.
+    UpdateAvailable { version: String },
 }
+
+/// Result of the update check.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateState {
+    Unknown,
+    Checking,
+    UpToDate,
+    Available { version: String, url: String },
+    Failed,
+}
+
+const RELEASES_API: &str = "https://api.github.com/repos/smirsyad/byterush/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/smirsyad/byterush/releases/latest";
 
 #[derive(Clone, Debug)]
 pub enum IntegrationState {
@@ -235,6 +250,7 @@ pub struct Inner {
     pub(crate) extension_seen: AtomicBool,
     /// Bytes downloaded per local day ("YYYY-MM-DD"), about the last 13 months.
     usage: Mutex<std::collections::BTreeMap<String, u64>>,
+    update: Mutex<UpdateState>,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -309,6 +325,7 @@ impl Engine {
             items: RwLock::new(items),
             queues: RwLock::new(queues),
             usage: Mutex::new(usage),
+            update: Mutex::new(UpdateState::Unknown),
             settings: RwLock::new(settings),
             global,
             events: Mutex::new(Vec::new()),
@@ -333,6 +350,137 @@ impl Engine {
 
     pub fn set_attention_handler(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.0.attention.set(Box::new(f));
+    }
+
+    /// Bytes downloaded per day for the last `n` days, oldest first, ending today.
+    pub fn usage_days(&self, n: usize) -> Vec<(chrono::NaiveDate, u64)> {
+        let today = chrono::Local::now().date_naive();
+        let usage = self.0.usage.lock();
+        (0..n as i64)
+            .rev()
+            .map(|k| {
+                let d = today - chrono::Duration::days(k);
+                (d, usage.get(&d.format("%Y-%m-%d").to_string()).copied().unwrap_or(0))
+            })
+            .collect()
+    }
+
+    /// Downloads in the list whose link is one of `urls`: (id, file name).
+    pub fn existing(&self, urls: &[String]) -> Vec<(u64, String)> {
+        self.0
+            .items
+            .read()
+            .iter()
+            .filter_map(|i| {
+                let r = i.rec.lock();
+                urls.iter().any(|u| *u == r.url).then(|| (r.id, r.file_name.clone()))
+            })
+            .collect()
+    }
+
+    /// The `n` most recently finished downloads: (id, file name), newest first.
+    pub fn recent_completed(&self, n: usize) -> Vec<(u64, String)> {
+        let mut v: Vec<(i64, u64, String)> = self
+            .0
+            .items
+            .read()
+            .iter()
+            .filter_map(|i| {
+                let r = i.rec.lock();
+                (r.status == Status::Completed).then(|| (r.completed_at.unwrap_or(0), r.id, r.file_name.clone()))
+            })
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.into_iter().take(n).map(|(_, id, name)| (id, name)).collect()
+    }
+
+    pub fn file_path(&self, id: u64) -> Option<std::path::PathBuf> {
+        self.0.find(id).map(|i| i.rec.lock().path())
+    }
+
+    /// Pauses every running download.
+    pub fn pause_all(&self) {
+        let ids: Vec<u64> = self.0.items.read().iter().filter(|i| i.is_running()).map(|i| i.rec.lock().id).collect();
+        for id in ids {
+            self.0.pause(id);
+        }
+    }
+
+    /// Resumes every paused (stopped, unfinished) download.
+    pub fn resume_all(&self) {
+        let ids: Vec<u64> = self
+            .0
+            .items
+            .read()
+            .iter()
+            .filter(|i| !i.is_running())
+            .filter_map(|i| {
+                let r = i.rec.lock();
+                (r.status == Status::Stopped).then_some(r.id)
+            })
+            .collect();
+        for id in ids {
+            self.0.start(id);
+        }
+    }
+
+    pub fn update_state(&self) -> UpdateState {
+        self.0.update.lock().clone()
+    }
+
+    /// Checks for a newer release shortly after start, then once a day, while "Check for
+    /// updates" is on. One request to GitHub's public API; nothing about the user is sent.
+    pub fn start_update_checks(&self) {
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            loop {
+                if engine.0.settings.read().check_updates {
+                    engine.check_update().await;
+                }
+                tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+            }
+        });
+    }
+
+    /// "Check for updates" in Settings → About.
+    pub fn check_update_now(&self) {
+        let engine = self.clone();
+        self.0.rt.spawn(async move { engine.check_update().await });
+    }
+
+    async fn check_update(&self) {
+        let inner = &self.0;
+        let was = std::mem::replace(&mut *inner.update.lock(), UpdateState::Checking);
+        inner.repaint();
+        let req = inner
+            .client
+            .get(RELEASES_API)
+            .header("User-Agent", concat!("ByteRush/", env!("CARGO_PKG_VERSION")))
+            .header("Accept", "application/vnd.github+json");
+        let body = match tokio::time::timeout(Duration::from_secs(15), req.send()).await {
+            Ok(Ok(r)) if r.status().is_success() => r.text().await.ok(),
+            _ => None,
+        };
+        let release = body.and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).and_then(|v| {
+            let tag = v.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
+            let url = v.get("html_url").and_then(|u| u.as_str()).unwrap_or(RELEASES_PAGE).to_string();
+            Some((tag, url))
+        });
+        let state = match release {
+            None => UpdateState::Failed,
+            Some((tag, url)) if util::is_newer_version(&tag, env!("CARGO_PKG_VERSION")) => {
+                UpdateState::Available { version: tag, url }
+            }
+            Some(_) => UpdateState::UpToDate,
+        };
+        if let UpdateState::Available { version, .. } = &state {
+            if !matches!(&was, UpdateState::Available { version: v, .. } if v == version) {
+                inner.push_event(Event::UpdateAvailable { version: version.clone() });
+            }
+        }
+        *inner.update.lock() = state;
+        inner.repaint();
     }
 
     /// Bytes downloaded today and this month (local time).

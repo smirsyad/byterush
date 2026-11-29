@@ -155,3 +155,43 @@ pub fn reveal_in_folder(path: &Path) {
         let _ = open::that(dir);
     }
 }
+
+/// Whether release version `a` ("0.1.7", "v0.2.0") is newer than `b`. A pre-release
+/// ("0.1.7-beta.1") counts as older than the release with the same number.
+pub fn is_newer_version(a: &str, b: &str) -> bool {
+    fn parse(v: &str) -> (Vec<u64>, bool) {
+        let v = v.trim().trim_start_matches('v');
+        let (core, pre) = match v.split_once('-') {
+            Some((c, _)) => (c, true),
+            None => (v, false),
+        };
+        (core.split('.').map(|p| p.parse().unwrap_or(0)).collect(), pre)
+    }
+    let ((mut x, x_pre), (mut y, y_pre)) = (parse(a), parse(b));
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    match x.cmp(&y) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => !x_pre && y_pre,
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::is_newer_version as newer;
+
+    #[test]
+    fn compares_versions() {
+        assert!(newer("0.1.7", "0.1.6"));
+        assert!(newer("v0.2.0", "0.1.12"));
+        assert!(newer("0.1.10", "0.1.9"));
+        assert!(newer("1.0", "0.9.9"));
+        assert!(!newer("0.1.6", "0.1.6"));
+        assert!(!newer("0.1.5", "0.1.6"));
+        assert!(!newer("0.1.7-beta.1", "0.1.7"));
+        assert!(newer("0.1.7", "0.1.7-beta.1"));
+        assert!(!newer("garbage", "0.1.6"));
+    }
+}

@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 (2026-11-29)
 
+- **Update check**: ByteRush tells you when a new version is out (a notification with a Download button, and Settings → About). It asks GitHub once at start and once a day; nothing about you is sent. Switch it off in Settings → About, or check by hand there.
+- Adding a link that is already in your list says so ("Already in your list: …"), with **Show** to jump to it.
+- The tray icon's menu has **Pause all**, **Resume all** and **Recent downloads** (the last three finished files; click one to open it).
+- **Interface size** (Settings → Appearance, 70–160%), also with Ctrl + / Ctrl − / Ctrl 0. Remembered.
+- **Download usage** page: click the line under the logo for today, this month, the last 30 days and a day-by-day chart.
 - Browser extension 0.1.1: fixed "Unchecked runtime.lastError: Download must be in progress" on the extension's error page in Chromium browsers (seen in Helium), when a download was cancelled or stopped before the extension handled it. Downloads ByteRush takes over are now cancelled before the browser starts saving them, so with "Ask where to save each file" on, no Save As dialog flashes up for them.
 
 ## 0.1.6 (2026-11-29)

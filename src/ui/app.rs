@@ -115,6 +115,9 @@ pub struct App {
     /// last sample was taken.
     pub(crate) speed_hist: std::collections::VecDeque<f32>,
     pub(crate) speed_hist_at: f64,
+    /// The zoom last applied to egui (keyboard zoom changes it; Settings sets it).
+    applied_zoom: f32,
+    pub(crate) usage_dialog: Option<super::dialogs::UsageDialog>,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -146,6 +149,12 @@ impl App {
         }
         i18n::set_language(settings.language);
         let tray = Tray::create(engine.clone());
+        if let Some(t) = &tray {
+            t.set_recent(&engine.recent_completed(3));
+        }
+        let zoom = settings.ui_zoom;
+        cc.egui_ctx.set_zoom_factor(zoom);
+        engine.start_update_checks();
         // A link sent from the browser while the window is in the tray brings it back.
         engine.set_attention_handler(crate::win32::show);
         // Clipboard watcher (opt-in): offers to download links to files copied in other apps.
@@ -218,6 +227,8 @@ impl App {
             placement_pending: None,
             speed_hist: std::collections::VecDeque::new(),
             speed_hist_at: 0.0,
+            applied_zoom: zoom,
+            usage_dialog: None,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -372,6 +383,9 @@ impl App {
         for e in self.engine.drain_events() {
             match e {
                 Event::Completed { id, name, path } => {
+                    if let Some(t) = &self.tray {
+                        t.set_recent(&self.engine.recent_completed(3));
+                    }
                     if self.settings.notify {
                         let actions = vec![
                             (tr("toast.open").into(), ToastAction::OpenFile(id)),
@@ -383,6 +397,10 @@ impl App {
                         let buttons = crate::notify::FileButtons { path, open: tr("toast.open").into(), folder: tr("menu.folder").into() };
                         crate::notify::show_with(tr("notif.done").into(), name, Some(buttons));
                     }
+                }
+                Event::UpdateAvailable { version } => {
+                    let actions = vec![(tr("upd.get_short").into(), ToastAction::OpenUpdate)];
+                    self.toasts.push_with(trf("upd.toast", &[("v", &version)]), ToastKind::Info, now, actions);
                 }
                 Event::Failed { name, error } => {
                     if self.settings.notify {
@@ -451,6 +469,7 @@ impl App {
             || self.delete_dialog.as_ref().is_some_and(|d| d.open)
             || self.refresh_dialog.as_ref().is_some_and(|d| d.open)
             || self.close_dialog.as_ref().is_some_and(|d| d.open)
+            || self.usage_dialog.as_ref().is_some_and(|d| d.open)
     }
 
     fn shortcuts(&mut self, ctx: &Context, cache: &RowCache) {
@@ -521,7 +540,15 @@ impl App {
         // While maximized, keep the last normal rectangle so un-maximizing goes back there.
         if !maximized {
             let (Some(o), Some(i)) = (outer, inner) else { return };
-            p = WindowPlacement { x: o.min.x.round(), y: o.min.y.round(), w: i.width().round(), h: i.height().round(), maximized: false };
+            // Saved unzoomed: the window is created before the zoom applies.
+            let z = ctx.zoom_factor();
+            p = WindowPlacement {
+                x: (o.min.x * z).round(),
+                y: (o.min.y * z).round(),
+                w: (i.width() * z).round(),
+                h: (i.height() * z).round(),
+                maximized: false,
+            };
         }
         p.maximized = maximized;
         if p.w < 1.0 {
@@ -746,6 +773,13 @@ impl App {
             match d.show(ctx, pal, &self.engine, &self.queues) {
                 AddResult::None => {}
                 AddResult::Cancel => d.open = false,
+                AddResult::Show(id) => {
+                    d.open = false;
+                    self.filter = Filter::All;
+                    self.selected.clear();
+                    self.selected.insert(id);
+                    self.scroll_to = Some(id);
+                }
                 AddResult::Add(req) => {
                     d.open = false;
                     self.actions.push(Action::Add(req));
@@ -768,6 +802,12 @@ impl App {
             }
             if !d.open && !d.visible {
                 self.settings_dialog = None;
+            }
+        }
+        if let Some(d) = &mut self.usage_dialog {
+            d.show(ctx, pal, &self.engine);
+            if !d.open && !d.visible {
+                self.usage_dialog = None;
             }
         }
         if let Some(d) = &mut self.queue_dialog {
@@ -878,6 +918,23 @@ impl eframe::App for App {
             super::widgets::set_keyboard_nav(true);
         }
         self.settings = self.engine.settings();
+        // Zoom: Settings → Appearance sets it; Ctrl + / Ctrl - / Ctrl 0 (egui) change it and
+        // are remembered.
+        if (self.settings.ui_zoom - self.applied_zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(self.settings.ui_zoom);
+            self.applied_zoom = self.settings.ui_zoom;
+        } else if (ctx.zoom_factor() - self.applied_zoom).abs() > 0.001 {
+            let z = ((ctx.zoom_factor() * 10.0).round() / 10.0).clamp(0.7, 1.6);
+            ctx.set_zoom_factor(z);
+            self.applied_zoom = z;
+            if let Some(d) = &mut self.settings_dialog {
+                d.s.ui_zoom = z;
+            }
+            let mut s = self.settings.clone();
+            s.ui_zoom = z;
+            self.engine.update_settings(s.clone());
+            self.settings = s;
+        }
         self.queues = self.engine.queues();
         anim::set_speed(if self.settings.reduce_motion { 0.0 } else { self.settings.anim_speed });
         self.sync_language(ctx);
@@ -945,6 +1002,11 @@ impl eframe::App for App {
                 }
                 ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
                 ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
+                ToastAction::OpenUpdate => {
+                    if let crate::engine::UpdateState::Available { url, .. } = self.engine.update_state() {
+                        let _ = open::that(url);
+                    }
+                }
             }
         }
         if compact {

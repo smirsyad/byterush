@@ -17,6 +17,8 @@ pub enum ToastAction {
     Undo(u64),
     OpenFile(u64),
     OpenFolder(u64),
+    /// Open the page of the release the update check found.
+    OpenUpdate,
 }
 
 struct Toast {
