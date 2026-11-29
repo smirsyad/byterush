@@ -1,0 +1,337 @@
+//! Top bar (brand, actions, search, window controls in compact mode) and status bar.
+
+use super::anim::{self, fade, lerp_color, mix};
+use super::app::{Action, App, RowCache, RowData, SIDEBAR_W};
+use super::theme::Palette;
+use super::widgets::{self, icon_button, paint_icon, Icon};
+use crate::engine::IntegrationState;
+use crate::i18n::{tr, trf};
+use crate::model::Status;
+use crate::util;
+use egui::{
+    pos2, vec2, Align, Align2, Color32, Context, CursorIcon, FontId, Id, LayerId, Layout, Order, Rect,
+    ResizeDirection, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, ViewportCommand,
+};
+
+
+const CLOSE_RED: Color32 = Color32::from_rgb(232, 17, 35);
+
+impl App {
+    pub(crate) fn top_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache, compact: bool) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let bar = ui.max_rect();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+        // In compact mode the empty parts of the bar move the window. Registered first, so
+        // every widget placed afterwards takes priority over it.
+        if compact {
+            let drag = ui.interact(bar, Id::new("titlebar_drag"), Sense::click_and_drag());
+            if drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+        }
+
+        // Brand zone, aligned with the sidebar below it.
+        let brand = Rect::from_min_max(bar.min, pos2(bar.left() + SIDEBAR_W, bar.bottom()));
+        {
+            let p = ui.painter();
+            p.rect_filled(brand, 0.0, pal.sidebar);
+            p.vline(brand.right(), bar.y_range(), Stroke::new(1.0f32, pal.border));
+            p.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0f32, pal.border));
+            let active = cache.any_running;
+            let act = anim::bool_anim(&ctx, Id::new("brand_act"), active, 4.0);
+            let logo = Rect::from_center_size(pos2(brand.left() + 30.0, brand.center().y), vec2(28.0, 28.0));
+            widgets::paint_logo(p, logo, now, act);
+            let wm = widgets::paint_wordmark(p, pos2(logo.right() + 10.0, brand.center().y - 11.0), 16.5, pal.text);
+            let _ = wm;
+            // No repaint request here: while downloading, the frame pacing in `update` keeps the
+            // logo animating; forcing repaints made every frame run at the display refresh rate.
+        }
+
+        let toolbar = Rect::from_min_max(pos2(brand.right() + 1.0, bar.top()), bar.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(toolbar).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(12.0);
+            self.actions_left(ui, pal, cache);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if compact {
+                    self.window_controls(ui, pal, maximized);
+                    let (r, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
+                    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0f32, pal.border));
+                } else {
+                    ui.add_space(8.0);
+                }
+                if icon_button(ui, pal, Id::new("tb_settings"), Icon::Gear, tr("tb.settings_tip"), true, false).clicked() {
+                    self.actions.push(Action::OpenSettings);
+                }
+                if icon_button(ui, pal, Id::new("tb_details"), Icon::Panel, tr("tb.details_tip"), true, self.details_open).clicked() {
+                    self.actions.push(Action::ToggleDetails);
+                }
+                if icon_button(ui, pal, Id::new("tb_queues"), Icon::Calendar, tr("tb.queues_tip"), true, false).clicked() {
+                    self.actions.push(Action::OpenQueues);
+                }
+                ui.add_space(8.0);
+                self.search_box(ui, pal);
+            });
+        });
+    }
+
+    fn actions_left(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
+        let sel: Vec<&RowData> = self.selected.iter().filter_map(|id| cache.row(*id)).collect();
+        let ids: Vec<u64> = sel.iter().map(|r| r.id).collect();
+        let can_resume = sel.iter().any(|r| !r.running && r.rec.status != Status::Completed);
+        let can_pause = sel.iter().any(|r| r.running);
+
+        if add_button(ui, pal).clicked() {
+            self.actions.push(Action::OpenAdd);
+        }
+        ui.add_space(8.0);
+
+        // Selection actions share one subtle pill.
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let start = ui.cursor().left();
+        if icon_button(ui, pal, Id::new("tb_resume"), Icon::Play, tr("tb.resume_tip"), can_resume, false).clicked() {
+            self.actions.push(Action::Start(ids.clone()));
+        }
+        if icon_button(ui, pal, Id::new("tb_pause"), Icon::Pause, tr("tb.pause_tip"), can_pause, false).clicked() {
+            self.actions.push(Action::Pause(ids.clone()));
+        }
+        if icon_button(ui, pal, Id::new("tb_delete"), Icon::Trash, tr("tb.delete_tip"), !ids.is_empty(), false).clicked() {
+            self.actions.push(Action::AskDelete(ids.clone()));
+        }
+        let end = ui.cursor().left() - 4.0;
+        let group = Rect::from_min_max(pos2(start - 3.0, ui.max_rect().center().y - 20.0), pos2(end + 3.0, ui.max_rect().center().y + 20.0));
+        ui.painter().set(slot, egui::Shape::rect_filled(group, 12.0, pal.surface2));
+
+        ui.add_space(6.0);
+        if let Some(q) = self.target_queue().cloned() {
+            let (icon, tip) = if q.active {
+                (Icon::QueueStop, trf("tb.stop_queue_tip", &[("name", &q.display_name())]))
+            } else {
+                (Icon::QueuePlay, trf("tb.start_queue_tip", &[("name", &q.display_name())]))
+            };
+            let resp = icon_button(ui, pal, Id::new("tb_queue"), icon, &tip, true, q.active);
+            if q.active && cache.any_running && anim::enabled() {
+                // A ring pulses while the queue runs.
+                let t = ((ui.ctx().input(|i| i.time) * 0.8) % 1.0) as f32;
+                ui.painter().rect_stroke(
+                    resp.rect.expand(1.0 + 3.0 * t),
+                    10.0 + 3.0 * t,
+                    Stroke::new(1.5f32, fade(pal.accent, 0.5 * (1.0 - t))),
+                    StrokeKind::Outside,
+                );
+            }
+            if resp.clicked() {
+                self.actions.push(if q.active { Action::StopQueue(q.id) } else { Action::StartQueue(q.id) });
+            }
+        }
+    }
+
+    fn search_box(&mut self, ui: &mut Ui, pal: &Palette) {
+        let ctx = ui.ctx().clone();
+        let id = Id::new("search_box");
+        let focused = ctx.memory(|m| m.has_focus(id));
+        let wide = focused || !self.search.is_empty();
+        let room = (ui.available_width() - 20.0).max(120.0);
+        let w = anim::smooth(&ctx, id.with("w"), if wide { 300.0f32.min(room) } else { 250.0f32.min(room) }, 14.0);
+        let f = anim::bool_anim(&ctx, id.with("f"), focused, 14.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 9.0, pal.input);
+        painter.rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.0 + f * 0.5, lerp_color(pal.border, pal.accent, f)),
+            StrokeKind::Inside,
+        );
+        paint_icon(painter, pos2(rect.left() + 18.0, rect.center().y), 13.0, Icon::Search, lerp_color(pal.text_faint, pal.accent, f));
+        // A field exactly one text row tall, centred on the icon's line, so the text and
+        // placeholder share the icon's centre in every language and font.
+        let font = FontId::proportional(13.5);
+        let row_h = ui.fonts(|f| f.row_height(&font));
+        let (left, right) = (rect.left() + 32.0, rect.right() - 30.0);
+        let edit_rect = Rect::from_min_max(
+            pos2(left, rect.center().y - row_h / 2.0),
+            pos2(right, rect.center().y + row_h / 2.0),
+        );
+        ui.put(
+            edit_rect,
+            TextEdit::singleline(&mut self.search)
+                .id(id)
+                .frame(false)
+                .font(font)
+                .margin(egui::Margin::ZERO)
+                .hint_text(tr("search.hint"))
+                .desired_width(edit_rect.width()),
+        );
+        let has = anim::bool_anim(&ctx, id.with("clear"), !self.search.is_empty(), 16.0);
+        if has > 0.01 {
+            let c = pos2(rect.right() - 17.0, rect.center().y);
+            let r = Rect::from_center_size(c, vec2(22.0, 22.0));
+            let resp = ui.interact(r, id.with("x"), Sense::click());
+            let painter = ui.painter();
+            if resp.hovered() {
+                painter.rect_filled(r.shrink(1.0), 5.0, fade(pal.row_hover, has * 2.0));
+            }
+            paint_icon(painter, c, 14.0 * (0.6 + 0.4 * has), Icon::Close, fade(pal.text_dim, has));
+            if resp.clicked() {
+                self.search.clear();
+            }
+        }
+    }
+
+    fn window_controls(&mut self, ui: &mut Ui, pal: &Palette, maximized: bool) {
+        let ctx = ui.ctx().clone();
+        let h = ui.available_height();
+        let buttons = [
+            ("close", Icon::Close, tr("win.close")),
+            (
+                "max",
+                if maximized { Icon::Restore } else { Icon::Maximize },
+                if maximized { tr("win.restore") } else { tr("win.maximize") },
+            ),
+            ("min", Icon::Minimize, tr("win.minimize")),
+        ];
+        let spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (key, icon, tip) in buttons {
+            let (_, rect) = ui.allocate_space(vec2(46.0, h));
+            let id = Id::new(("winctl", key));
+            let resp = ui.interact(rect, id, Sense::click());
+            let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered(), 20.0);
+            let press = anim::bool_anim(&ctx, id.with("p"), resp.is_pointer_button_down_on(), 30.0);
+            let painter = ui.painter();
+            let is_close = key == "close";
+            let bg = if is_close {
+                fade(CLOSE_RED, hover * mix(1.0, 0.8, press))
+            } else {
+                fade(lerp_color(pal.row_hover, pal.text, 0.06), hover * 1.6 + press * 0.6)
+            };
+            if hover > 0.001 {
+                painter.rect_filled(rect, 0.0, bg);
+            }
+            let col = if is_close { lerp_color(pal.text_dim, Color32::WHITE, hover) } else { lerp_color(pal.text_dim, pal.text, hover) };
+            paint_icon(painter, rect.center(), 10.0, icon, col);
+            if resp.on_hover_text(tip).clicked() {
+                match key {
+                    "close" => ctx.send_viewport_cmd(ViewportCommand::Close),
+                    "max" => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                    _ => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                }
+            }
+        }
+        ui.spacing_mut().item_spacing.x = spacing;
+    }
+
+    /// Compact mode only: a thin border and resize edges, since the OS frame is gone.
+    pub(crate) fn window_frame(&mut self, ctx: &Context, pal: &Palette) {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if maximized {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window_border")))
+            .rect_stroke(screen, 0.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let m = 6.0;
+        let (l, r, t, b) = (
+            pos.x <= screen.left() + m,
+            pos.x >= screen.right() - m,
+            pos.y <= screen.top() + m,
+            pos.y >= screen.bottom() - m,
+        );
+        let dir = match (l, r, t, b) {
+            (true, _, true, _) => ResizeDirection::NorthWest,
+            (_, true, true, _) => ResizeDirection::NorthEast,
+            (true, _, _, true) => ResizeDirection::SouthWest,
+            (_, true, _, true) => ResizeDirection::SouthEast,
+            (true, ..) => ResizeDirection::West,
+            (_, true, ..) => ResizeDirection::East,
+            (_, _, true, _) => ResizeDirection::North,
+            (_, _, _, true) => ResizeDirection::South,
+            _ => return,
+        };
+        ctx.set_cursor_icon(match dir {
+            ResizeDirection::North | ResizeDirection::South => CursorIcon::ResizeVertical,
+            ResizeDirection::East | ResizeDirection::West => CursorIcon::ResizeHorizontal,
+            ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::ResizeNwSe,
+            ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
+        });
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+        }
+    }
+
+    pub(crate) fn status_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache, now: f64) {
+        let ctx = ui.ctx().clone();
+        let total_speed = cache.total_speed;
+        let shown = anim::smooth(&ctx, Id::new("total_speed"), total_speed as f32, 4.0);
+        let c = &cache.counts;
+        let (active, waiting, done) = (c.active, c.waiting, c.done);
+        let lit = anim::bool_anim(&ctx, Id::new("sb_lit"), active > 0, 8.0);
+
+        ui.horizontal_centered(|ui| {
+            ui.label(RichText::new("⬇").size(12.0).color(lerp_color(pal.text_faint, pal.accent, lit)));
+            ui.label(RichText::new(util::format_speed(shown as f64)).size(12.5).color(pal.text));
+            ui.label(RichText::new("·").color(pal.text_faint));
+            ui.label(
+                RichText::new(trf("sb.summary", &[("active", &active), ("queued", &waiting), ("done", &done)]))
+                    .size(12.0)
+                    .color(pal.text_dim),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (col, text, pulse) = match self.engine.integration_state() {
+                    IntegrationState::Listening(p) => (pal.success, trf("sb.int_on", &[("port", &p)]), true),
+                    IntegrationState::Starting => (pal.warning, tr("sb.int_starting").to_string(), true),
+                    IntegrationState::Disabled => (pal.text_faint, tr("sb.int_off").to_string(), false),
+                    IntegrationState::Failed(e) => (pal.danger, trf("sb.int_error", &[("error", &e)]), false),
+                };
+                ui.label(RichText::new(text).size(12.0).color(pal.text_dim));
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let painter = ui.painter();
+                // The ring pulses only while downloads keep the app redrawing anyway. Requesting
+                // repaints just for this dot kept an idle app at ~30-60 fps (90% CPU with a long history).
+                if pulse && cache.any_running && anim::enabled() {
+                    let p = ((now * 0.8) % 1.0) as f32;
+                    widgets::dot(painter, r.center(), 3.5 + 5.0 * p, fade(col, 0.4 * (1.0 - p)));
+                }
+                widgets::dot(painter, r.center(), 3.5, col);
+            });
+        });
+    }
+}
+
+/// The primary "Add" pill: plus icon and label, with hover glow and press feedback.
+fn add_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
+    let label = tr("tb.add");
+    let font = FontId::proportional(13.5);
+    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), pal.on_accent).size().x;
+    let (_, rect) = ui.allocate_space(vec2(text_w + 46.0, 34.0));
+    let id = Id::new("tb_add");
+    let resp = ui.interact(rect, id, Sense::click());
+    let ctx = ui.ctx();
+    let hover = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 16.0);
+    let press = anim::bool_anim(ctx, id.with("p"), resp.is_pointer_button_down_on(), 30.0);
+    let r = rect.shrink(press * 1.5);
+    let painter = ui.painter();
+    if hover > 0.01 {
+        painter.rect_filled(r.translate(vec2(0.0, 3.0)).expand(1.0), 12.0, fade(pal.accent, 0.3 * hover));
+    }
+    painter.rect_filled(r, 10.0, lerp_color(pal.accent, Color32::WHITE, 0.12 * hover));
+    // The plus turns a quarter on hover.
+    let c = pos2(r.left() + 17.0, r.center().y);
+    let angle = hover * std::f32::consts::FRAC_PI_2;
+    let (s, co) = angle.sin_cos();
+    let rot = |x: f32, y: f32| c + vec2(x * co - y * s, x * s + y * co);
+    let st = Stroke::new(2.0f32, pal.on_accent);
+    painter.line_segment([rot(-5.5, 0.0), rot(5.5, 0.0)], st);
+    painter.line_segment([rot(0.0, -5.5), rot(0.0, 5.5)], st);
+    painter.text(pos2(r.left() + 31.0, r.center().y), Align2::LEFT_CENTER, label, font, pal.on_accent);
+    resp.on_hover_text(tr("tb.add_tip")).on_hover_cursor(CursorIcon::PointingHand)
+}

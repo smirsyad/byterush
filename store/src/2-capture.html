@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="store.css" />
+    <link rel="stylesheet" href="browser.css" />
+    <style>
+      .text {
+        position: absolute;
+        left: 64px;
+        top: 72px;
+        width: 450px;
+        display: grid;
+        gap: 22px;
+      }
+      .browser {
+        position: absolute;
+        left: 64px;
+        top: 452px;
+        width: 430px;
+      }
+      .page {
+        padding: 22px 24px 26px;
+        display: grid;
+        gap: 10px;
+      }
+      .page .t {
+        font-size: 20px;
+        font-weight: 600;
+      }
+      .page .d {
+        font-size: 13px;
+        color: var(--dim);
+      }
+      .dl {
+        margin-top: 8px;
+        justify-self: start;
+        padding: 11px 18px;
+        border-radius: 9px;
+        background: #e9edf5;
+        color: #141821;
+        font-size: 14px;
+        font-weight: 600;
+        position: relative;
+      }
+      .cursor {
+        position: absolute;
+        right: -14px;
+        bottom: -18px;
+        width: 22px;
+      }
+      /* The New download dialog, cropped from a real capture (1220x760). */
+      .dialog {
+        position: absolute;
+        left: 586px;
+        top: 108px;
+        width: 653px;
+        height: 608px;
+        border-radius: 18px;
+        background-image: url("captures/app_dialog.png");
+        background-size: 1342px 836px;
+        background-position: -344px -114px;
+      }
+      .arrow {
+        position: absolute;
+        left: 478px;
+        top: 470px;
+        width: 120px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="text">
+      <div class="brand"><img src="icon.png" alt="" /><span>Byte<span class="grad">Rush</span></span></div>
+      <h1>Click a link.<br /><span class="grad">ByteRush takes it from there.</span></h1>
+      <p class="sub">Matching downloads open in ByteRush with your session, so files behind a login just work.</p>
+    </div>
+
+    <div class="browser win">
+      <div class="bar"><span class="url">files.localtest.me/apps/photo-editor</span></div>
+      <div class="page">
+        <div class="t">Photo Editor 2026</div>
+        <div class="d">Version 4.2 · Windows · 612 MB</div>
+        <div class="dl">
+          Download for Windows
+          <svg class="cursor" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round" /></svg>
+        </div>
+      </div>
+    </div>
+
+    <svg class="arrow" viewBox="0 0 120 60" fill="none">
+      <defs>
+        <linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#8b5cff" /><stop offset="1" stop-color="#17c3f2" /></linearGradient>
+      </defs>
+      <path d="M6 50 C 40 50, 60 14, 104 14" stroke="url(#g)" stroke-width="4" stroke-linecap="round" />
+      <path d="M92 4 L106 14 L92 24" stroke="#17c3f2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+
+    <div class="glow" style="left: 700px; top: 220px; width: 460px; height: 380px"></div>
+    <div class="shot dialog"></div>
+  </body>
+</html>

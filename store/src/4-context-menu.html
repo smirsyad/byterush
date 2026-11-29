@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="store.css" />
+    <link rel="stylesheet" href="browser.css" />
+    <style>
+      .text {
+        position: absolute;
+        left: 64px;
+        top: 72px;
+        width: 400px;
+        display: grid;
+        gap: 24px;
+      }
+      .browser {
+        position: absolute;
+        left: 500px;
+        top: 96px;
+        width: 720px;
+        height: 608px;
+      }
+      .page {
+        padding: 26px 30px;
+      }
+      .page h2 {
+        font-size: 22px;
+        font-weight: 600;
+        margin-bottom: 4px;
+      }
+      .page .d {
+        color: var(--dim);
+        font-size: 13px;
+        margin-bottom: 18px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 13px 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        font-size: 15px;
+      }
+      .ic {
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        flex: none;
+      }
+      .row .n {
+        flex: 1;
+      }
+      .row .s {
+        color: var(--dim);
+        font-size: 13px;
+        width: 80px;
+      }
+      .row a {
+        color: #7f94ff;
+        font-size: 14px;
+        text-decoration: underline;
+      }
+      .menu {
+        position: absolute;
+        left: 840px;
+        top: 346px;
+        width: 300px;
+        padding: 6px;
+        border-radius: 12px;
+        background: #232733;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+        font-size: 14px;
+      }
+      .menu div {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 12px;
+        border-radius: 7px;
+        color: #d6dae4;
+      }
+      .menu hr {
+        border: 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        margin: 5px 4px;
+      }
+      .menu img {
+        width: 18px;
+        height: 18px;
+      }
+      .menu .hot {
+        background: linear-gradient(90deg, rgba(91, 124, 255, 0.35), rgba(23, 195, 242, 0.2));
+        color: #fff;
+        font-weight: 600;
+      }
+      .menu .gap {
+        width: 18px;
+      }
+      .callout {
+        position: absolute;
+        left: 64px;
+        top: 556px;
+        width: 380px;
+        padding: 16px 18px;
+        border-radius: 14px;
+        background: rgba(22, 25, 34, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        display: grid;
+        gap: 8px;
+      }
+      .callout .item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 600;
+        font-size: 15px;
+      }
+      .callout .item img {
+        width: 18px;
+      }
+      .callout p {
+        color: var(--dim);
+        font-size: 14px;
+      }
+      .cursor {
+        position: absolute;
+        left: 1140px;
+        top: 330px;
+        width: 22px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="text">
+      <div class="brand"><img src="icon.png" alt="" /><span>Byte<span class="grad">Rush</span></span></div>
+      <h1>Right-click any<br /><span class="grad">link, image or video.</span></h1>
+      <p class="sub">Send exactly what you want to ByteRush, without leaving the page.</p>
+    </div>
+
+    <div class="callout">
+      <div class="item"><img src="icon.png" alt="" />Download all links on this page…</div>
+      <p>From a page’s right-click menu: sends every file link that matches your file types.</p>
+    </div>
+
+    <div class="browser win">
+      <div class="bar"><span class="url">learn.example.edu/course/materials</span></div>
+      <div class="page">
+        <h2>Course materials</h2>
+        <div class="d">Week 12 · Data visualisation</div>
+        <div class="row"><span class="ic" style="background: #3b82f6"></span><span class="n">lecture-slides-week-12.pdf</span><span class="s">18 MB</span><a>Download</a></div>
+        <div class="row"><span class="ic" style="background: #ef4444"></span><span class="n">lecture-recording-4k.mp4</span><span class="s">2.1 GB</span><a>Download</a></div>
+        <div class="row"><span class="ic" style="background: #f59e0b"></span><span class="n">exercise-datasets.zip</span><span class="s">640 MB</span><a>Download</a></div>
+        <div class="row"><span class="ic" style="background: #ec4899"></span><span class="n">guest-talk-audio.mp3</span><span class="s">74 MB</span><a>Download</a></div>
+        <div class="row"><span class="ic" style="background: #8b5cf6"></span><span class="n">plotting-toolkit-setup.exe</span><span class="s">96 MB</span><a>Download</a></div>
+      </div>
+    </div>
+
+    <div class="menu">
+      <div><span class="gap"></span>Open link in new tab</div>
+      <div><span class="gap"></span>Open link in new window</div>
+      <div><span class="gap"></span>Copy link address</div>
+      <hr />
+      <div class="hot"><img src="icon.png" alt="" />Download link with ByteRush</div>
+    </div>
+    <svg class="cursor" viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round" /></svg>
+  </body>
+</html>

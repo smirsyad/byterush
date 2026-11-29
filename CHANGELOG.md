@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 (2026-11-29)
+
+First release.
+
+### App (Windows)
+- Multi-connection downloads (up to 32 parts) with dynamic segment splitting, pause/resume that survives restarts, per-connection retries, and automatic fallback for servers without range support.
+- Rate-limit aware: on `429`/`503` the app uses fewer connections instead of failing.
+- Browser sessions: links sent from the extension download with the page's cookies, referrer and user agent; if a server rejects the browser headers, the app retries with only the cookie. Cookies are removed from saved state when a download finishes.
+- Queues with a per-queue concurrency limit and a scheduler (start/stop time, weekdays); global speed limit.
+- Categories, search, sortable columns, a details panel with a live speed graph and connection map.
+- Animated interface: 8 themes plus *Follow system*, 6 accent colours, optional compact title bar with built-in window controls, reduce-motion and animation-speed settings.
+- English, Bahasa Indonesia, Español, Deutsch, Français, 简体中文 and 日本語.
+- System tray: the first close asks whether to minimize to the tray or quit (remembered, changeable in Settings). Windows desktop notifications when downloads finish or fail while ByteRush isn't in front.
+- Stays fast with long histories (tested with 30,000 downloads); near-zero CPU when idle, minimized or in the tray.
+
+### Browser extension (Chrome, Edge, Firefox)
+- Captures matching downloads and hands them to the app; the browser keeps the download if the app isn't running.
+- Right-click actions for links, media and "all links on this page"; toolbar popup with status, capture switch and link sending.

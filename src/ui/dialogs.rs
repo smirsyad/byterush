@@ -1,0 +1,920 @@
+use super::anim::{self, fade, lerp_color};
+use super::theme::{self, Palette};
+use super::widgets::{self, paint_text, Kind};
+use crate::engine::{Engine, IntegrationState, ProbeState};
+use crate::i18n::{tr, trf, Language};
+use crate::model::*;
+use crate::util;
+use egui::emath::TSTransform;
+use egui::epaint::Shadow;
+use egui::{
+    pos2, vec2, Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Order,
+    Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
+};
+use parking_lot::Mutex;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------------------
+// Modal shell: dimmed backdrop + dialog that fades, slides and scales in/out
+// ---------------------------------------------------------------------------
+
+pub struct ModalOut {
+    pub visible: bool,
+    pub backdrop_clicked: bool,
+}
+
+pub fn modal(
+    ctx: &Context,
+    pal: &Palette,
+    id: Id,
+    open: bool,
+    width: f32,
+    title: &str,
+    add: impl FnOnce(&mut Ui),
+) -> ModalOut {
+    let t = anim::bool_anim(ctx, id.with("t"), open, 13.0);
+    if !open && t <= 0.003 {
+        return ModalOut { visible: false, backdrop_clicked: false };
+    }
+    let screen = ctx.screen_rect();
+    let mut clicked = false;
+    egui::Area::new(id.with("backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let resp = ui.allocate_rect(screen, Sense::click());
+            ui.painter()
+                .rect_filled(screen, 0.0, Color32::from_black_alpha((150.0 * t) as u8));
+            clicked = resp.clicked();
+        });
+
+    let ease = anim::ease_out_cubic(t);
+    let area = egui::Area::new(id)
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - ease) * 28.0))
+        .show(ctx, |ui| {
+            ui.multiply_opacity(t);
+            Frame::default()
+                .fill(pal.surface)
+                .stroke(Stroke::new(1.0f32, pal.border))
+                .corner_radius(16.0)
+                .shadow(Shadow { offset: [0, 14], blur: 40, spread: 0, color: pal.shadow })
+                .inner_margin(Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.label(RichText::new(title).size(19.0).color(pal.text));
+                    ui.add_space(10.0);
+                    if !open {
+                        ui.disable();
+                    }
+                    add(ui);
+                });
+        });
+    let rect = area.response.rect;
+    let s = 0.93 + 0.07 * ease;
+    ctx.set_transform_layer(
+        area.response.layer_id,
+        TSTransform::new(rect.center().to_vec2() * (1.0 - s), s),
+    );
+    ModalOut { visible: true, backdrop_clicked: clicked && open }
+}
+
+fn field_label(ui: &mut Ui, pal: &Palette, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).size(12.0).color(pal.text_dim));
+}
+
+fn help(ui: &mut Ui, pal: &Palette, text: &str) {
+    ui.label(RichText::new(text).size(11.5).color(pal.text_faint));
+}
+
+fn toggle_row(ui: &mut Ui, pal: &Palette, title: &str, sub: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let text_w = ui.available_width() - 68.0;
+        ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(title).color(pal.text));
+            ui.label(RichText::new(sub).size(11.5).color(pal.text_dim));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0); // clear of the scroll bar
+            if widgets::toggle(ui, pal, value).changed() {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+fn input(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .desired_width(f32::INFINITY)
+        .margin(Margin::symmetric(10, 7))
+}
+
+fn close_requested(ctx: &Context, open: bool, out: &ModalOut) -> bool {
+    out.backdrop_clicked || (open && ctx.input(|i| i.key_pressed(Key::Escape)))
+}
+
+// ---------------------------------------------------------------------------
+// Add download
+// ---------------------------------------------------------------------------
+
+pub struct AddRequest {
+    pub urls: Vec<String>,
+    pub name: Option<String>,
+    pub dir: PathBuf,
+    pub connections: u8,
+    pub queue: u64,
+    pub start: bool,
+    pub size: Option<u64>,
+    pub resumable: bool,
+    pub headers: Headers,
+}
+
+pub enum AddResult {
+    None,
+    Cancel,
+    Add(AddRequest),
+}
+
+pub struct AddDialog {
+    pub open: bool,
+    pub visible: bool,
+    urls: String,
+    name: String,
+    name_edited: bool,
+    dir: String,
+    connections: u8,
+    queue: u64,
+    probe: Arc<Mutex<ProbeState>>,
+    probed_for: String,
+    last_edit: f64,
+    focused: bool,
+    card_key: u8,
+    card_since: f64,
+    headers: Headers,
+}
+
+fn parse_urls(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace())
+        .map(str::trim)
+        .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+        .map(String::from)
+        .collect()
+}
+
+impl AddDialog {
+    pub fn new(text: String, name: Option<String>, headers: Headers, s: &Settings, queue: u64) -> Self {
+        Self {
+            open: true,
+            visible: true,
+            urls: text,
+            name_edited: name.is_some(),
+            name: name.unwrap_or_default(),
+            dir: s.download_dir.display().to_string(),
+            connections: s.connections,
+            queue,
+            probe: Arc::new(Mutex::new(ProbeState::Idle)),
+            probed_for: String::new(),
+            last_edit: f64::NEG_INFINITY,
+            focused: false,
+            card_key: 255,
+            card_since: 0.0,
+            headers,
+        }
+    }
+
+    pub fn append(&mut self, text: &str) {
+        if !self.urls.trim().is_empty() {
+            self.urls.push('\n');
+        }
+        self.urls.push_str(text);
+    }
+
+    fn build(&self, urls: &[String], start: bool, probe: &ProbeState) -> AddResult {
+        let (size, resumable) = match probe {
+            ProbeState::Done(u, Ok(info)) if urls.len() == 1 && *u == urls[0] => (info.size, info.resumable),
+            _ => (None, false),
+        };
+        AddResult::Add(AddRequest {
+            urls: urls.to_vec(),
+            name: (urls.len() == 1 && !self.name.trim().is_empty()).then(|| self.name.trim().to_string()),
+            dir: PathBuf::from(self.dir.trim()),
+            connections: self.connections,
+            queue: self.queue,
+            start,
+            size,
+            resumable,
+            headers: self.headers.clone(),
+        })
+    }
+
+    pub fn show(&mut self, ctx: &Context, pal: &Palette, engine: &Engine, queues: &[Queue]) -> AddResult {
+        let now = ctx.input(|i| i.time);
+        let urls = parse_urls(&self.urls);
+        if urls.len() == 1 && urls[0] != self.probed_for && now - self.last_edit > 0.45 {
+            self.probed_for = urls[0].clone();
+            engine.probe(urls[0].clone(), self.headers.clone(), self.probe.clone());
+        }
+        let probe = self.probe.lock().clone();
+        if let ProbeState::Done(u, Ok(info)) = &probe {
+            if urls.len() == 1 && *u == urls[0] && !self.name_edited {
+                if let Some(n) = &info.file_name {
+                    if self.name != *n {
+                        self.name = n.clone();
+                    }
+                }
+            }
+        }
+
+        let mut result = AddResult::None;
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("add_dialog"), open, 540.0, tr("add.title"), |ui| {
+            field_label(ui, pal, tr("add.links"));
+            let resp = ui.add(
+                TextEdit::multiline(&mut self.urls)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://example.com/file.zip")
+                    .margin(Margin::symmetric(10, 8)),
+            );
+            if !self.focused {
+                resp.request_focus();
+                self.focused = true;
+            }
+            if resp.changed() {
+                self.last_edit = now;
+            }
+            ui.add_space(6.0);
+            self.info_card(ui, pal, &urls, &probe, now);
+            if self.headers.iter().any(|(k, _)| k == "cookie") {
+                ui.label(RichText::new(format!("🍪  {}", tr("add.session"))).size(11.5).color(pal.text_dim));
+            }
+            ui.add_space(4.0);
+
+            if urls.len() <= 1 {
+                field_label(ui, pal, tr("add.save_as"));
+                if ui.add(input(&mut self.name).hint_text(tr("add.save_as_hint"))).changed() {
+                    self.name_edited = true;
+                }
+            }
+            field_label(ui, pal, tr("add.save_to"));
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 110.0;
+                ui.add(input(&mut self.dir).desired_width(w));
+                if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(&self.dir).pick_folder() {
+                        self.dir = p.display().to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("add.connections")).color(pal.text_dim));
+                ui.add(Slider::new(&mut self.connections, 1..=32));
+            });
+            if queues.len() > 1 {
+                field_label(ui, pal, tr("add.queue"));
+                ui.horizontal_wrapped(|ui| {
+                    for q in queues {
+                        if widgets::chip(ui, pal, Id::new(("add_q", q.id)), q.display_name(), self.queue == q.id).clicked() {
+                            self.queue = q.id;
+                        }
+                    }
+                });
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can = !urls.is_empty() && !self.dir.trim().is_empty();
+                    let submit = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
+                    if widgets::button(ui, pal, &format!("⬇  {}", tr("add.download")), Kind::Primary, can).clicked() || (submit && can) {
+                        result = self.build(&urls, true, &probe);
+                    }
+                    if widgets::button(ui, pal, tr("add.to_queue"), Kind::Secondary, can).clicked() {
+                        result = self.build(&urls, false, &probe);
+                    }
+                    if widgets::button(ui, pal, tr("add.cancel"), Kind::Ghost, true).clicked() {
+                        result = AddResult::Cancel;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(tr("add.shortcut")).size(11.0).color(pal.text_faint));
+                    });
+                });
+            });
+        });
+        self.visible = out.visible;
+        if close_requested(ctx, self.open, &out) {
+            result = AddResult::Cancel;
+        }
+        result
+    }
+
+    fn info_card(&mut self, ui: &mut Ui, pal: &Palette, urls: &[String], probe: &ProbeState, now: f64) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 10.0, pal.surface2);
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+
+        let key: u8 = match (urls.len(), probe) {
+            (0, _) => 0,
+            (1, ProbeState::Done(u, Ok(_))) if *u == urls[0] => 2,
+            (1, ProbeState::Done(u, Err(_))) if *u == urls[0] => 3,
+            (1, _) => 1,
+            _ => 4,
+        };
+        if key != self.card_key {
+            self.card_key = key;
+            self.card_since = now;
+        }
+        // Each state change cross-fades the card content and nudges it upward.
+        let a = anim::ease_out_cubic(anim::progress(now, self.card_since, 0.3));
+        if a < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let dy = (1.0 - a) * 6.0;
+        let left = pos2(rect.left() + 16.0, rect.center().y + dy);
+        let tx = rect.left() + 56.0;
+        let maxw = rect.width() - 72.0;
+        match key {
+            0 => {
+                paint_text(&painter, left, Align2::LEFT_CENTER, tr("add.card_hint"), 12.5, fade(pal.text_faint, a), rect.width() - 32.0);
+            }
+            1 => {
+                widgets::paint_spinner(&painter, pos2(rect.left() + 30.0, rect.center().y), 10.0, pal.accent, now);
+                paint_text(&painter, pos2(tx, rect.center().y + dy), Align2::LEFT_CENTER, tr("add.fetching"), 13.0, fade(pal.text_dim, a), maxw);
+                ui.ctx().request_repaint();
+            }
+            2 => {
+                if let ProbeState::Done(_, Ok(info)) = probe {
+                    let name = info.file_name.clone().unwrap_or_else(|| "download".into());
+                    let cat = Category::from_file_name(&name);
+                    widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, cat.icon(), theme::category_color(cat), a);
+                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &name, 13.5, fade(pal.text, a), maxw);
+                    let size = info.size.map(util::format_size).unwrap_or_else(|| tr("add.unknown_size").into());
+                    let sr = paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, &size, 12.0, fade(pal.text_dim, a), 140.0);
+                    let (txt, col) = if info.resumable {
+                        (tr("add.resumable"), pal.success)
+                    } else {
+                        (tr("add.no_resume"), pal.warning)
+                    };
+                    paint_text(&painter, pos2(sr.right() + 12.0, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, txt, 12.0, fade(col, a), maxw - sr.width() - 12.0);
+                }
+            }
+            3 => {
+                if let ProbeState::Done(_, Err(e)) = probe {
+                    widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, "⚠", pal.danger, a);
+                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, tr("add.cant_read"), 13.0, fade(pal.text, a), maxw);
+                    paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, e, 11.5, fade(pal.danger, a), maxw);
+                }
+            }
+            _ => {
+                widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, "🔗", pal.accent, a);
+                paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &trf("add.links_ready", &[("n", &urls.len())]), 13.5, fade(pal.text, a), maxw);
+                let names: Vec<String> = urls.iter().take(3).filter_map(|u| util::filename_from_url(u)).collect();
+                paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, &names.join(", "), 11.5, fade(pal.text_dim, a), maxw);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+pub struct SettingsDialog {
+    pub open: bool,
+    pub visible: bool,
+    pub s: Settings,
+    tab: usize,
+    dir_text: String,
+}
+
+impl SettingsDialog {
+    pub fn new(s: Settings) -> Self {
+        Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0 }
+    }
+
+    /// Returns true when the dialog asks to close.
+    pub fn show(&mut self, ctx: &Context, pal: &Palette, engine: &Engine) -> bool {
+        let mut close = false;
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("settings_dialog"), open, 580.0, tr("set.title"), |ui| {
+            let tabs = [tr("set.tab_general"), tr("set.tab_network"), tr("set.tab_appearance"), tr("set.tab_integration")];
+            widgets::segmented(ui, pal, Id::new("settings_tabs"), &tabs, &mut self.tab, ui.available_width());
+            ui.add_space(12.0);
+            let tf = anim::smooth(ui.ctx(), Id::new("settings_tab_f"), self.tab as f32, 14.0);
+            let dist = (tf - self.tab as f32).abs().min(1.0);
+            ui.allocate_ui(vec2(ui.available_width(), 400.0), |ui| {
+                ui.set_min_height(400.0);
+                ScrollArea::vertical()
+                    .drag_to_scroll(false)
+                    .id_salt(("settings_scroll", self.tab))
+                    .max_height(400.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.multiply_opacity(1.0 - dist);
+                        ui.add_space(dist * 14.0);
+                        match self.tab {
+                            0 => self.general(ui, pal),
+                            1 => self.network(ui, pal),
+                            2 => self.appearance(ui, pal),
+                            _ => self.integration(ui, pal, engine),
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, pal, tr("set.done"), Kind::Primary, true).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(tr("set.instant")).size(11.0).color(pal.text_faint));
+                    });
+                });
+            });
+        });
+        self.visible = out.visible;
+        close || close_requested(ctx, self.open, &out)
+    }
+
+    fn general(&mut self, ui: &mut Ui, pal: &Palette) {
+        field_label(ui, pal, tr("set.language"));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for lang in Language::ALL {
+                let label = if lang == Language::System { tr("set.lang_system") } else { lang.native_name() };
+                if widgets::chip(ui, pal, Id::new(("lang", format!("{lang:?}"))), label, self.s.language == lang).clicked() {
+                    self.s.language = lang;
+                }
+            }
+        });
+        ui.add_space(10.0);
+        field_label(ui, pal, tr("set.close"));
+        let actions = [CloseAction::Ask, CloseAction::Tray, CloseAction::Quit];
+        let mut idx = actions.iter().position(|a| *a == self.s.close_action).unwrap_or(0);
+        let labels = [tr("set.close_ask"), tr("set.close_tray"), tr("set.close_quit")];
+        if widgets::segmented(ui, pal, Id::new("close_action"), &labels, &mut idx, ui.available_width().min(460.0)) {
+            self.s.close_action = actions[idx];
+        }
+        ui.add_space(10.0);
+        field_label(ui, pal, tr("set.folder"));
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 110.0;
+            if ui.add(input(&mut self.dir_text).desired_width(w)).changed() {
+                self.s.download_dir = PathBuf::from(self.dir_text.trim());
+            }
+            if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_directory(&self.dir_text).pick_folder() {
+                    self.dir_text = p.display().to_string();
+                    self.s.download_dir = p;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        field_label(ui, pal, tr("set.connections"));
+        ui.add(Slider::new(&mut self.s.connections, 1..=32));
+        help(ui, pal, tr("set.connections_help"));
+        ui.add_space(12.0);
+        toggle_row(ui, pal, tr("set.notify"), tr("set.notify_sub"), &mut self.s.notify);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.desktop"), tr("set.desktop_sub"), &mut self.s.desktop_notify);
+    }
+
+    fn network(&mut self, ui: &mut Ui, pal: &Palette) {
+        toggle_row(ui, pal, tr("set.limit"), tr("set.limit_sub"), &mut self.s.speed_limit_enabled);
+        let reveal = anim::bool_anim(ui.ctx(), Id::new("limit_reveal"), self.s.speed_limit_enabled, 12.0);
+        if reveal > 0.01 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(reveal);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("set.max_speed")).color(pal.text_dim));
+                    ui.add_enabled(
+                        self.s.speed_limit_enabled,
+                        egui::DragValue::new(&mut self.s.speed_limit_kbps)
+                            .range(16..=10_000_000)
+                            .speed(16.0)
+                            .suffix(" KB/s"),
+                    );
+                    for (label, v) in [("512 KB/s", 512), ("2 MB/s", 2048), ("10 MB/s", 10240)] {
+                        if widgets::chip(ui, pal, Id::new(("preset", v)), label, self.s.speed_limit_kbps == v).clicked() {
+                            self.s.speed_limit_kbps = v;
+                        }
+                    }
+                });
+            });
+        }
+        ui.add_space(12.0);
+        field_label(ui, pal, tr("set.retries"));
+        ui.add(Slider::new(&mut self.s.max_retries, 0..=20));
+        help(ui, pal, tr("set.retries_help"));
+    }
+
+    fn appearance(&mut self, ui: &mut Ui, pal: &Palette) {
+        field_label(ui, pal, tr("set.theme"));
+        let system_dark = ui.ctx().system_theme().is_none_or(|t| t == egui::Theme::Dark);
+        let accent = theme::ACCENTS[self.s.accent % theme::ACCENTS.len()].1;
+        let gap = 10.0;
+        let card_w = ((ui.available_width() - 2.0 * gap - 14.0) / 3.0).floor();
+        for chunk in ThemeId::ALL.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for id in chunk {
+                    if theme_card(ui, pal, *id, self.s.theme == *id, accent, system_dark, card_w).clicked() {
+                        self.s.theme = *id;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        ui.add_space(8.0);
+        field_label(ui, pal, tr("set.accent"));
+        ui.horizontal(|ui| {
+            for (i, (key, col)) in theme::ACCENTS.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                let id = Id::new(("swatch", i));
+                let s = anim::bool_anim(ui.ctx(), id, self.s.accent == i, 14.0);
+                let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
+                let painter = ui.painter();
+                let c = rect.center();
+                widgets::dot(painter, c, 11.0 + h * 1.5, *col);
+                if s > 0.01 {
+                    widgets::dot_stroke(painter, c, 13.5 + 2.5 * s, Stroke::new(2.0f32, fade(*col, s)));
+                    painter.text(c, Align2::CENTER_CENTER, "✔", FontId::proportional(11.0 * s.max(0.3)), fade(Color32::WHITE, s));
+                }
+                if resp.clicked() {
+                    self.s.accent = i;
+                }
+                resp.on_hover_text(tr(key));
+            }
+        });
+        ui.add_space(10.0);
+        toggle_row(ui, pal, tr("set.compact"), tr("set.compact_sub"), &mut self.s.compact_titlebar);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
+        ui.add_space(6.0);
+        field_label(ui, pal, tr("set.anim_speed"));
+        ui.add_enabled(
+            !self.s.reduce_motion,
+            Slider::new(&mut self.s.anim_speed, 0.25..=2.5).suffix("×").fixed_decimals(2),
+        );
+    }
+
+    fn integration(&mut self, ui: &mut Ui, pal: &Palette, engine: &Engine) {
+        toggle_row(ui, pal, tr("set.integration"), tr("set.integration_sub"), &mut self.s.integration);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("set.port")).color(pal.text_dim));
+            ui.add(egui::DragValue::new(&mut self.s.port).range(1024..=65535));
+            let (col, txt) = match engine.integration_state() {
+                IntegrationState::Listening(p) => (pal.success, trf("set.listening", &[("port", &p)])),
+                IntegrationState::Starting => (pal.warning, tr("set.starting").to_string()),
+                IntegrationState::Disabled => (pal.text_faint, tr("set.off").to_string()),
+                IntegrationState::Failed(e) => (pal.danger, e),
+            };
+            ui.add_space(8.0);
+            let (dot_rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            widgets::dot(ui.painter(), dot_rect.center(), 3.5, col);
+            ui.label(RichText::new(txt).size(12.0).color(pal.text_dim));
+        });
+        ui.add_space(10.0);
+        field_label(ui, pal, tr("set.send_from"));
+        let sample = format!(
+            "curl -X POST http://127.0.0.1:{}/add \\\n  -d '{{\"url\":\"https://example.com/file.zip\"}}'\n\nGET  http://127.0.0.1:{}/add?url=<link>",
+            self.s.port, self.s.port
+        );
+        Frame::default()
+            .fill(pal.input)
+            .corner_radius(8.0)
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(sample).monospace().size(12.0).color(pal.text_dim));
+            });
+        ui.add_space(6.0);
+        help(ui, pal, tr("set.integration_note"));
+    }
+}
+
+/// A clickable miniature of a theme: sidebar, list rows, an accent button and its name.
+fn theme_card(ui: &mut Ui, pal: &Palette, id: ThemeId, selected: bool, accent: Color32, system_dark: bool, width: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 104.0), Sense::click());
+    let key = Id::new(("theme_card", format!("{id:?}")));
+    let ctx = ui.ctx();
+    let hover = anim::bool_anim(ctx, key.with("h"), resp.hovered(), 16.0);
+    let sel = anim::bool_anim(ctx, key.with("s"), selected, 14.0);
+    let card = rect.translate(vec2(0.0, -2.0 * hover));
+    let preview = Rect::from_min_size(card.min, vec2(card.width(), 74.0));
+    let painter = ui.painter();
+
+    if hover > 0.01 {
+        painter.rect_filled(preview.translate(vec2(0.0, 4.0)), 10.0, fade(pal.shadow, 0.35 * hover));
+    }
+    let draw = |p: &egui::Painter, th: &Palette| {
+        p.rect_filled(preview, 10.0, th.bg);
+        let side = Rect::from_min_max(preview.min, pos2(preview.left() + preview.width() * 0.28, preview.bottom()));
+        p.rect_filled(side, egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, th.sidebar);
+        for k in 0..3 {
+            let y = side.top() + 14.0 + k as f32 * 12.0;
+            let c = if k == 0 { th.accent } else { th.text_faint };
+            p.rect_filled(Rect::from_min_size(pos2(side.left() + 8.0, y), vec2(side.width() - 16.0, 4.0)), 2.0, fade(c, 0.8));
+        }
+        let main_x = side.right() + 8.0;
+        for k in 0..3 {
+            let row = Rect::from_min_size(pos2(main_x, preview.top() + 10.0 + k as f32 * 17.0), vec2(preview.right() - main_x - 8.0, 13.0));
+            p.rect_filled(row, 4.0, if k == 0 { th.row_sel } else { th.surface });
+            p.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 4.5), vec2(row.width() * 0.45, 4.0)), 2.0, fade(th.text, 0.75));
+        }
+        p.rect_filled(Rect::from_min_size(pos2(main_x, preview.bottom() - 13.0), vec2(28.0, 7.0)), 3.5, th.accent);
+    };
+    if id == ThemeId::System {
+        // Half dark, half light.
+        let dark = Palette::for_theme(ThemeId::Graphite, accent, true);
+        let light = Palette::for_theme(ThemeId::Daylight, accent, false);
+        let mid = preview.center().x;
+        draw(&painter.with_clip_rect(Rect::from_min_max(preview.min, pos2(mid, preview.bottom()))), &dark);
+        draw(&painter.with_clip_rect(Rect::from_min_max(pos2(mid, preview.top()), preview.max)), &light);
+    } else {
+        draw(painter, &Palette::for_theme(id, accent, system_dark));
+    }
+    painter.rect_stroke(
+        preview,
+        10.0,
+        Stroke::new(1.0 + 1.5 * sel, lerp_color(lerp_color(pal.border, pal.text_faint, hover), pal.accent, sel)),
+        StrokeKind::Outside,
+    );
+    let label_col = lerp_color(pal.text_dim, pal.text, sel.max(hover));
+    let lr = paint_text(painter, pos2(card.center().x, preview.bottom() + 15.0), Align2::CENTER_CENTER, id.label(), 12.5, label_col, card.width() - 24.0);
+    if sel > 0.01 {
+        let c = pos2(lr.left() - 10.0, lr.center().y);
+        widgets::dot(painter, c, 6.0 * sel, pal.accent);
+        painter.text(c, Align2::CENTER_CENTER, "✔", FontId::proportional(8.0 * sel), Color32::WHITE);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------------------
+// Queues & scheduler
+// ---------------------------------------------------------------------------
+
+pub struct QueueDialog {
+    pub open: bool,
+    pub visible: bool,
+    selected: u64,
+    edit: Option<Queue>,
+}
+
+impl QueueDialog {
+    pub fn new(selected: u64) -> Self {
+        Self { open: true, visible: true, selected, edit: None }
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        pal: &Palette,
+        engine: &Engine,
+        queues: &[Queue],
+        counts: &std::collections::HashMap<u64, usize>,
+    ) -> bool {
+        if !queues.iter().any(|q| q.id == self.selected) {
+            self.selected = MAIN_QUEUE;
+        }
+        if self.edit.as_ref().map(|e| e.id) != Some(self.selected) {
+            self.edit = queues.iter().find(|q| q.id == self.selected).cloned();
+        }
+        let mut close = false;
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("queue_dialog"), open, 660.0, tr("q.title"), |ui| {
+            ui.horizontal_top(|ui| {
+                // Queue list
+                ui.vertical(|ui| {
+                    ui.set_width(190.0);
+                    for q in queues {
+                        let (_, rect) = ui.allocate_space(vec2(190.0, 34.0));
+                        let id = Id::new(("qd_item", q.id));
+                        let resp = ui.interact(rect, id, Sense::click());
+                        let sel = anim::bool_anim(ui.ctx(), id.with("s"), self.selected == q.id, 14.0);
+                        let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, 8.0, lerp_color(fade(pal.row_hover, h * 1.6), pal.accent_soft, sel));
+                        paint_text(painter, pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, q.display_name(), 13.5, lerp_color(pal.text_dim, pal.text, sel.max(h)), 120.0);
+                        let count = counts.get(&q.id).copied().unwrap_or(0);
+                        paint_text(painter, pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, &count.to_string(), 11.5, pal.text_faint, 30.0);
+                        if q.active {
+                            widgets::dot(painter, pos2(rect.right() - 34.0, rect.center().y), 3.5, pal.success);
+                        } else if q.schedule.enabled {
+                            painter.text(pos2(rect.right() - 34.0, rect.center().y), Align2::CENTER_CENTER, "🕑", FontId::proportional(11.0), pal.text_faint);
+                        }
+                        if resp.clicked() {
+                            self.selected = q.id;
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if widgets::button(ui, pal, &format!("+  {}", tr("q.new")), Kind::Secondary, true).clicked() {
+                        let n = queues.len() + 1;
+                        self.selected = engine.add_queue(&trf("q.new_name", &[("n", &n)]));
+                        self.edit = None;
+                    }
+                });
+                ui.add_space(14.0);
+                // Editor
+                ui.vertical(|ui| {
+                    let Some(edit) = self.edit.as_mut() else { return };
+                    let live = queues.iter().find(|q| q.id == edit.id);
+                    let active = live.is_some_and(|q| q.active);
+                    field_label(ui, pal, tr("q.name"));
+                    ui.add(input(&mut edit.name));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("q.at_once")).color(pal.text_dim));
+                        ui.add(Slider::new(&mut edit.max_concurrent, 1..=10));
+                    });
+                    ui.add_space(8.0);
+                    toggle_row(ui, pal, tr("q.scheduler"), tr("q.scheduler_sub"), &mut edit.schedule.enabled);
+                    let reveal = anim::bool_anim(ui.ctx(), Id::new(("sched_reveal", edit.id)), edit.schedule.enabled, 12.0);
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(0.35 + 0.65 * reveal);
+                        if !edit.schedule.enabled {
+                            ui.disable();
+                        }
+                        let id = edit.id;
+                        let sch = &mut edit.schedule;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr("q.start_at")).color(pal.text_dim));
+                            time_edit(ui, &mut sch.start_h, &mut sch.start_m);
+                            ui.add_space(10.0);
+                            if widgets::chip(ui, pal, Id::new(("stop_at", id)), tr("q.stop_at"), sch.stop_enabled).clicked() {
+                                sch.stop_enabled = !sch.stop_enabled;
+                            }
+                            ui.add_enabled_ui(sch.stop_enabled, |ui| time_edit(ui, &mut sch.stop_h, &mut sch.stop_m));
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let days = ["day.mon", "day.tue", "day.wed", "day.thu", "day.fri", "day.sat", "day.sun"];
+                            for (i, d) in days.iter().enumerate() {
+                                if widgets::chip(ui, pal, Id::new(("day", id, i)), tr(d), sch.days[i]).clicked() {
+                                    sch.days[i] = !sch.days[i];
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if active {
+                            if widgets::button(ui, pal, &format!("⏹  {}", tr("q.stop")), Kind::Secondary, true).clicked() {
+                                engine.stop_queue(edit.id);
+                            }
+                        } else if widgets::button(ui, pal, &format!("⏩  {}", tr("q.start")), Kind::Primary, true).clicked() {
+                            engine.start_queue(edit.id);
+                        }
+                        let deletable = edit.id != MAIN_QUEUE;
+                        if widgets::button(ui, pal, tr("q.delete"), Kind::Ghost, deletable).clicked() {
+                            engine.remove_queue(edit.id);
+                            self.selected = MAIN_QUEUE;
+                        }
+                    });
+                    if let Some(l) = live {
+                        if l.name != edit.name || l.max_concurrent != edit.max_concurrent || l.schedule != edit.schedule {
+                            engine.update_queue(edit);
+                        }
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, pal, tr("q.done"), Kind::Primary, true).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        self.visible = out.visible;
+        close || close_requested(ctx, self.open, &out)
+    }
+}
+
+fn time_edit(ui: &mut Ui, h: &mut u8, m: &mut u8) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    ui.add(egui::DragValue::new(h).range(0..=23).custom_formatter(|n, _| format!("{:02}", n as u8)));
+    ui.label(":");
+    ui.add(egui::DragValue::new(m).range(0..=59).custom_formatter(|n, _| format!("{:02}", n as u8)));
+}
+
+// ---------------------------------------------------------------------------
+// Delete confirmation
+// ---------------------------------------------------------------------------
+
+pub struct DeleteDialog {
+    pub open: bool,
+    pub visible: bool,
+    pub ids: Vec<u64>,
+    pub delete_files: bool,
+}
+
+impl DeleteDialog {
+    pub fn new(ids: Vec<u64>) -> Self {
+        Self { open: true, visible: true, ids, delete_files: false }
+    }
+
+    /// Some(true) = confirmed, Some(false) = cancelled.
+    pub fn show(&mut self, ctx: &Context, pal: &Palette) -> Option<bool> {
+        let mut res = None;
+        let n = self.ids.len();
+        let title = if n == 1 { tr("del.title_one").to_string() } else { trf("del.title_n", &[("n", &n)]) };
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("delete_dialog"), open, 440.0, &title, |ui| {
+            ui.label(RichText::new(tr("del.body")).color(pal.text_dim));
+            ui.add_space(10.0);
+            toggle_row(ui, pal, tr("del.files"), tr("del.files_sub"), &mut self.delete_files);
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = tr(if self.delete_files { "del.delete_files" } else { "del.remove" });
+                    if widgets::button(ui, pal, label, Kind::Danger, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                        res = Some(true);
+                    }
+                    if widgets::button(ui, pal, tr("del.cancel"), Kind::Ghost, true).clicked() {
+                        res = Some(false);
+                    }
+                });
+            });
+        });
+        self.visible = out.visible;
+        if close_requested(ctx, self.open, &out) {
+            res = Some(false);
+        }
+        if !self.open {
+            return None;
+        }
+        res
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Close: minimize to tray or quit
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CloseChoice {
+    Tray,
+    Quit,
+    Cancel,
+}
+
+pub struct CloseDialog {
+    pub open: bool,
+    pub visible: bool,
+    /// Save the choice so the dialog doesn't come back.
+    pub remember: bool,
+}
+
+impl CloseDialog {
+    pub fn new() -> Self {
+        Self { open: true, visible: true, remember: true }
+    }
+
+    pub fn show(&mut self, ctx: &Context, pal: &Palette, active_downloads: usize) -> Option<CloseChoice> {
+        let mut res = None;
+        let open = self.open;
+        let out = modal(ctx, pal, Id::new("close_dialog"), open, 460.0, tr("close.title"), |ui| {
+            ui.label(RichText::new(tr("close.body")).color(pal.text_dim));
+            if active_downloads > 0 {
+                ui.add_space(4.0);
+                let text = if active_downloads == 1 { tr("close.active_one").to_string() } else { trf("close.active", &[("n", &active_downloads)]) };
+                ui.label(RichText::new(text).size(12.5).color(pal.warning));
+            }
+            ui.add_space(10.0);
+            toggle_row(ui, pal, tr("close.remember"), tr("close.remember_sub"), &mut self.remember);
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, pal, tr("close.tray"), Kind::Primary, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                        res = Some(CloseChoice::Tray);
+                    }
+                    if widgets::button(ui, pal, tr("close.quit"), Kind::Secondary, true).clicked() {
+                        res = Some(CloseChoice::Quit);
+                    }
+                    if widgets::button(ui, pal, tr("close.cancel"), Kind::Ghost, true).clicked() {
+                        res = Some(CloseChoice::Cancel);
+                    }
+                });
+            });
+        });
+        self.visible = out.visible;
+        if close_requested(ctx, self.open, &out) {
+            res = Some(CloseChoice::Cancel);
+        }
+        if !self.open {
+            return None;
+        }
+        res
+    }
+}

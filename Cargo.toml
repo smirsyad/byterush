@@ -1,0 +1,58 @@
+[package]
+name = "byterush"
+version = "0.1.0"
+edition = "2021"
+description = "ByteRush - a fast multi-connection download manager with a fully animated UI"
+license = "MIT"
+repository = "https://github.com/smirsyad/byterush"
+build = "build.rs"
+
+[dependencies]
+eframe = { version = "0.31", features = ["wgpu"] }
+egui = "0.31"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls", "http2"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"
+directories = "5"
+chrono = "0.4"
+rfd = "0.15"
+open = "5"
+url = "2"
+percent-encoding = "2"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+sys-locale = "0.3"
+raw-window-handle = "0.6"
+tray-icon = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+winreg = "0.56"
+
+[features]
+# Only needed to regenerate icons: cargo run --example gen_icons --features icons
+icons = ["dep:resvg"]
+
+[[example]]
+name = "gen_icons"
+required-features = ["icons"]
+
+[dependencies.resvg]
+optional = true
+version = "0.45"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+# Keep debug builds responsive: optimise dependencies even in dev.
+[profile.dev.package."*"]
+opt-level = 2

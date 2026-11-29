@@ -1,0 +1,38 @@
+/* A generic, neutral browser window used in illustrations (not any specific browser). */
+.win {
+  border-radius: 14px;
+  overflow: hidden;
+  background: #11141b;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+
+.win .bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #1a1e27;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.win .url {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: #0d1016;
+  color: #9aa1b1;
+  font-size: 13px;
+}
+
+.win .url::before {
+  content: "";
+  width: 9px;
+  height: 11px;
+  border-radius: 2px;
+  border: 2px solid #6b7385;
+  border-top-width: 5px;
+}

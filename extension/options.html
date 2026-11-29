@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ByteRush settings</title>
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      body {
+        padding: 48px 20px 80px;
+      }
+      main {
+        max-width: 660px;
+        margin: 0 auto;
+        display: grid;
+        gap: 16px;
+      }
+      .hero {
+        margin-bottom: 8px;
+      }
+      .logo-wrap {
+        width: 64px;
+        height: 64px;
+      }
+      .wordmark {
+        font-size: 28px;
+      }
+      .tag {
+        font-size: 13px;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+      .card {
+        padding: 18px;
+        display: grid;
+        gap: 16px;
+      }
+      label.block {
+        display: grid;
+        gap: 6px;
+      }
+      .inline {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .inline .field {
+        width: 120px;
+      }
+      #saved {
+        margin-left: auto;
+        align-self: center;
+        font-size: 12px;
+        color: var(--success);
+        opacity: 0;
+        transform: translateY(4px);
+        transition: opacity 0.3s var(--ease), transform 0.3s var(--ease);
+      }
+      #saved.show {
+        opacity: 1;
+        transform: none;
+      }
+      ol {
+        margin: 0;
+        padding-left: 20px;
+        color: var(--dim);
+      }
+      ol li + li {
+        margin-top: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="hero anim" style="--i: 0">
+        <div class="logo-wrap"><img src="icons/icon-128.png" alt="" /></div>
+        <div>
+          <div class="wordmark">Byte<span>Rush</span></div>
+          <div class="tag">Browser extension settings</div>
+        </div>
+        <div id="status" class="status pending"><span class="dot"></span><span class="label">Checking…</span></div>
+      </header>
+
+      <section class="anim" style="--i: 1">
+        <h2>Connection</h2>
+        <div class="card">
+          <div class="inline">
+            <label for="port">App port</label>
+            <input id="port" class="field" type="number" min="1024" max="65535" />
+            <button id="test" class="btn">Test connection</button>
+            <span id="saved">Saved ✓</span>
+          </div>
+          <div class="sub">Must match <b>Settings → Integration → Port</b> in the ByteRush app (default 15160).</div>
+        </div>
+      </section>
+
+      <section class="anim" style="--i: 2">
+        <h2>Download capture</h2>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="title">Capture browser downloads</div>
+              <div class="sub">Matching downloads are cancelled in the browser and opened in ByteRush. If the app isn't running, the browser keeps them.</div>
+            </div>
+            <button id="capture" class="switch" role="switch" aria-checked="true" aria-label="Capture browser downloads"><span class="knob"></span></button>
+          </div>
+          <label class="block">
+            <span class="title">File types</span>
+            <textarea id="extensions" class="field" rows="3" spellcheck="false"></textarea>
+            <span class="sub">Extensions separated by spaces, for example <code>zip exe mp4</code>.</span>
+          </label>
+          <div class="inline">
+            <span>Also capture any file larger than</span>
+            <input id="largerThanMB" class="field" type="number" min="0" step="1" />
+            <span class="sub">MB (0 turns this off)</span>
+          </div>
+          <label class="block">
+            <span class="title">Never capture on these sites</span>
+            <textarea id="excludedHosts" class="field" rows="2" spellcheck="false" placeholder="drive.google.com mail.example.com"></textarea>
+            <span class="sub">Sub-domains are included.</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="anim" style="--i: 3">
+        <h2>Privacy</h2>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="title">Share the site's cookies with ByteRush</div>
+              <div class="sub">Needed for downloads behind a login. Cookies are sent only to the app on this computer (127.0.0.1), and the app deletes them once the download finishes.</div>
+            </div>
+            <button id="sendCookies" class="switch" role="switch" aria-checked="true" aria-label="Share cookies"><span class="knob"></span></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="anim" style="--i: 4">
+        <h2>How to use</h2>
+        <div class="card">
+          <ol>
+            <li>Keep the ByteRush app running.</li>
+            <li>Click a download link as usual. Matching files open in ByteRush's <i>New download</i> dialog.</li>
+            <li>Right-click a link, image or video and choose <b>Download with ByteRush</b>.</li>
+            <li>Right-click a page and choose <b>Download all links on this page…</b> to send every matching file.</li>
+          </ol>
+        </div>
+      </section>
+    </main>
+    <div id="toast" class="toast" role="status"></div>
+    <script src="shared.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,20 @@
+# Optional build settings for the x86_64-pc-windows-gnu toolchain.
+# Copy to .cargo/config.toml (git-ignored) and adjust the paths for your machine.
+# Not needed with the default MSVC toolchain and Visual Studio Build Tools.
+#
+# The gnu toolchain needs a full MinGW-w64 (for its dlltool, assembler and C compiler), e.g.
+#   winget install BrechtSanders.WinLibs.POSIX.MSVCRT
+
+[build]
+# Optional: keep build output outside synced folders such as OneDrive (they mark folders
+# read-only, which breaks some build scripts).
+# target-dir = "C:/Users/<you>/AppData/Local/cargo-target/byterush"
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "dlltool=<MINGW>/bin/dlltool.exe"]
+
+[env]
+CC_x86_64_pc_windows_gnu = "<MINGW>/bin/gcc.exe"
+AR_x86_64_pc_windows_gnu = "<MINGW>/bin/ar.exe"
+# Resource compiler for the .exe icon (see build.rs).
+WINDRES = "<MINGW>/bin/windres.exe"

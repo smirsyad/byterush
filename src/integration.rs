@@ -1,0 +1,179 @@
+//! Localhost HTTP endpoint so browser extensions, bookmarklets or scripts can
+//! hand links to the app. Links are never downloaded silently: they open the
+//! "New download" dialog so the user confirms them.
+//!
+//!   GET  /ping                      -> {"ok":true,"app":"byterush","version":"x.y.z"}
+//!   GET  /add?url=<url>&name=<name>
+//!   POST /add   {"url": "...", "urls": ["..."], "name": "...", "referrer": "...",
+//!                "headers": {"cookie": "...", "referer": "...", "user-agent": "..."}}
+//!               (or plain text, one link per line)
+//!
+//! Only cookie, referer, user-agent, origin and accept-language headers are accepted.
+
+use crate::engine::{Event, Inner, IntegrationState};
+use crate::model::Headers;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) async fn serve(inner: Arc<Inner>, port: u16, token: CancellationToken) {
+    let listener = match TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            inner.set_integration(IntegrationState::Failed(e.to_string()));
+            return;
+        }
+    };
+    inner.set_integration(IntegrationState::Listening(port));
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => break,
+            res = listener.accept() => {
+                if let Ok((sock, _)) = res {
+                    let inner = inner.clone();
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(10), handle(inner, sock)).await;
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+async fn handle(inner: Arc<Inner>, mut sock: TcpStream) -> std::io::Result<()> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        let n = sock.read(&mut tmp).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(p) = find(&buf, b"\r\n\r\n") {
+            break p + 4;
+        }
+        if buf.len() > 64 * 1024 {
+            return Ok(());
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split_whitespace();
+    let method = first.next().unwrap_or("").to_string();
+    let target = first.next().unwrap_or("/").to_string();
+    let content_len = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(1 << 20);
+    while buf.len() < head_end + content_len {
+        let n = sock.read(&mut tmp).await?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body_end = (head_end + content_len).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[head_end..body_end]).into_owned();
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+
+    let (status, payload): (&str, String) = match (method.as_str(), path) {
+        ("OPTIONS", _) => ("204 No Content", String::new()),
+        ("GET", "/") | ("GET", "/ping") => ("200 OK", format!(r#"{{"ok":true,"app":"byterush","version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
+        ("GET", "/add") => {
+            let mut urls = Vec::new();
+            let mut name = None;
+            for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+                match k.as_ref() {
+                    "url" => urls.push(v.into_owned()),
+                    "name" => name = Some(v.into_owned()),
+                    _ => {}
+                }
+            }
+            accept(&inner, urls, name, Headers::new())
+        }
+        ("POST", "/add") => {
+            let (urls, name, headers) = parse_body(&body);
+            accept(&inner, urls, name, headers)
+        }
+        _ => ("404 Not Found", r#"{"ok":false,"error":"not found"}"#.into()),
+    };
+
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n\
+         Access-Control-Allow-Private-Network: true\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    sock.write_all(resp.as_bytes()).await?;
+    sock.shutdown().await
+}
+
+/// Header names a client may forward. Everything else is dropped.
+const ALLOWED_HEADERS: [&str; 5] = ["cookie", "referer", "user-agent", "origin", "accept-language"];
+
+fn parse_headers(v: &serde_json::Value) -> Headers {
+    let mut out = Headers::new();
+    if let Some(map) = v.get("headers").and_then(|h| h.as_object()) {
+        for (k, val) in map {
+            let key = k.trim().to_ascii_lowercase();
+            if let Some(s) = val.as_str() {
+                if ALLOWED_HEADERS.contains(&key.as_str()) && !s.is_empty() && !s.contains(['\r', '\n']) {
+                    out.push((key, s.to_string()));
+                }
+            }
+        }
+    }
+    // Convenience field used by simple clients.
+    if let Some(r) = v.get("referrer").and_then(|r| r.as_str()) {
+        if !r.is_empty() && !out.iter().any(|(k, _)| k == "referer") && !r.contains(['\r', '\n']) {
+            out.push(("referer".into(), r.to_string()));
+        }
+    }
+    out
+}
+
+fn parse_body(body: &str) -> (Vec<String>, Option<String>, Headers) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let mut urls = Vec::new();
+        if let Some(u) = v.get("url").and_then(|u| u.as_str()) {
+            urls.push(u.to_string());
+        }
+        if let Some(arr) = v.get("urls").and_then(|u| u.as_array()) {
+            urls.extend(arr.iter().filter_map(|x| x.as_str().map(String::from)));
+        }
+        let name = v
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map(String::from)
+            .filter(|n| !n.trim().is_empty());
+        return (urls, name, parse_headers(&v));
+    }
+    let urls = body
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    (urls, None, Headers::new())
+}
+
+fn accept(inner: &Inner, urls: Vec<String>, name: Option<String>, headers: Headers) -> (&'static str, String) {
+    let urls: Vec<String> = urls
+        .into_iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .collect();
+    if urls.is_empty() {
+        return ("400 Bad Request", r#"{"ok":false,"error":"no valid url"}"#.into());
+    }
+    let n = urls.len();
+    inner.push_event(Event::AddRequest { urls, name, headers });
+    ("200 OK", format!(r#"{{"ok":true,"accepted":{n}}}"#))
+}

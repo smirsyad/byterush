@@ -1,0 +1,698 @@
+//! Custom animated widgets and painters.
+
+use super::anim::{self, fade, lerp_color, mix};
+use super::theme::Palette;
+use crate::engine::HISTORY_LEN;
+use crate::model::Segment;
+use crate::util;
+use egui::epaint::Mesh;
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response,
+    Sense, Shape, Stroke, StrokeKind, TextFormat, Ui,
+};
+use std::collections::VecDeque;
+
+/// Paints single-line text, truncated with an ellipsis at `max_w`. Returns the text rect.
+pub fn paint_text(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    max_w: f32,
+) -> Rect {
+    let mut job =
+        LayoutJob::single_section(text.to_owned(), TextFormat::simple(FontId::proportional(size), color));
+    job.wrap = TextWrapping {
+        max_width: max_w.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
+// ---------------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool) -> Response {
+    let font = FontId::proportional(13.5);
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), pal.text)
+        .size()
+        .x;
+    let size = vec2(width + 30.0, 34.0);
+    let (rect, resp) =
+        ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let ctx = ui.ctx();
+    let hover = anim::bool_anim(ctx, resp.id.with("h"), enabled && resp.hovered(), 16.0);
+    let press = anim::bool_anim(ctx, resp.id.with("p"), enabled && resp.is_pointer_button_down_on(), 30.0);
+    let en = anim::bool_anim(ctx, resp.id.with("e"), enabled, 9.0);
+    let alpha = mix(0.4, 1.0, en);
+    let r = rect.shrink(press * 1.5);
+
+    let (base, hov, txt, stroke) = match kind {
+        Kind::Primary => (pal.accent, lerp_color(pal.accent, Color32::WHITE, 0.14), pal.on_accent, None),
+        Kind::Danger => (pal.danger, lerp_color(pal.danger, Color32::WHITE, 0.14), Color32::WHITE, None),
+        Kind::Secondary => (
+            pal.surface2,
+            lerp_color(pal.surface2, pal.accent, 0.16),
+            pal.text,
+            Some(pal.border),
+        ),
+        Kind::Ghost => (
+            Color32::TRANSPARENT,
+            pal.row_hover,
+            lerp_color(pal.text_dim, pal.text, hover),
+            None,
+        ),
+    };
+    let painter = ui.painter();
+    if matches!(kind, Kind::Primary | Kind::Danger) && hover > 0.01 {
+        painter.rect_filled(
+            r.translate(vec2(0.0, 3.0)).expand(1.0),
+            10.0,
+            fade(base, 0.28 * hover * alpha),
+        );
+    }
+    painter.rect_filled(r, 8.0, fade(lerp_color(base, hov, hover), alpha));
+    if let Some(s) = stroke {
+        painter.rect_stroke(
+            r,
+            8.0,
+            Stroke::new(1.0f32, fade(lerp_color(s, pal.accent, hover * 0.6), alpha)),
+            StrokeKind::Inside,
+        );
+    }
+    painter.text(r.center(), Align2::CENTER_CENTER, text, font, fade(txt, alpha));
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Animated on/off switch.
+pub fn toggle(ui: &mut Ui, pal: &Palette, on: &mut bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let ctx = ui.ctx();
+    let t = anim::bool_anim(ctx, resp.id.with("t"), *on, 14.0);
+    let hover = anim::bool_anim(ctx, resp.id.with("h"), resp.hovered(), 16.0);
+    let painter = ui.painter();
+    let off = lerp_color(pal.track, pal.text_faint, 0.45);
+    painter.rect_filled(rect, 6.0, lerp_color(off, pal.accent, t));
+    let x = mix(rect.left() + 11.0, rect.right() - 11.0, anim::ease_in_out(t));
+    let c = pos2(x, rect.center().y);
+    let r = 8.0 + hover * 0.8;
+    let knob = Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r));
+    painter.rect_filled(knob.translate(vec2(0.0, 1.0)), 4.0, Color32::from_black_alpha(50));
+    painter.rect_filled(knob, 4.0, Color32::WHITE);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Rounded-square counterpart of `circle_filled`: side `2r`, corners about 28% of the side.
+pub fn dot(painter: &Painter, center: Pos2, r: f32, color: Color32) {
+    painter.rect_filled(Rect::from_center_size(center, vec2(2.0 * r, 2.0 * r)), r * 0.56, color);
+}
+
+/// Rounded-square counterpart of `circle_stroke`.
+pub fn dot_stroke(painter: &Painter, center: Pos2, r: f32, stroke: Stroke) {
+    painter.rect_stroke(Rect::from_center_size(center, vec2(2.0 * r, 2.0 * r)), r * 0.56, stroke, StrokeKind::Middle);
+}
+
+/// Segmented control with a sliding highlight. Returns true when the selection changed.
+pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected: &mut usize, width: f32) -> bool {
+    let h = 34.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let n = options.len().max(1);
+    let seg_w = width / n as f32;
+    let pos = anim::smooth(ui.ctx(), id.with("pos"), *selected as f32, 14.0);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 9.0, pal.input);
+    painter.rect_stroke(rect, 9.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+    let ind = Rect::from_min_size(pos2(rect.left() + pos * seg_w, rect.top()), vec2(seg_w, h)).shrink(3.0);
+    painter.rect_filled(ind, 7.0, pal.accent);
+    let mut changed = false;
+    for (i, opt) in options.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.left() + i as f32 * seg_w, rect.top()), vec2(seg_w, h));
+        let resp = ui.interact(r, id.with(i), Sense::click());
+        if resp.clicked() && *selected != i {
+            *selected = i;
+            changed = true;
+        }
+        let closeness = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0);
+        let idle = if resp.hovered() { pal.text } else { pal.text_dim };
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            opt,
+            FontId::proportional(13.5),
+            lerp_color(idle, pal.on_accent, closeness),
+        );
+    }
+    changed
+}
+
+/// Pill-shaped toggle chip.
+pub fn chip(ui: &mut Ui, pal: &Palette, id: Id, text: &str, selected: bool) -> Response {
+    let font = FontId::proportional(12.5);
+    let w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal.text).size().x + 24.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w.max(44.0), 28.0), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
+    let ctx = ui.ctx();
+    let s = anim::bool_anim(ctx, id.with("s"), selected, 14.0);
+    let h = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 16.0);
+    let painter = ui.painter();
+    let fill = lerp_color(lerp_color(pal.surface2, pal.row_hover, h), pal.accent, s);
+    painter.rect_filled(rect, 7.0, fill);
+    painter.rect_stroke(
+        rect,
+        7.0,
+        Stroke::new(1.0f32, lerp_color(pal.border, pal.accent, s.max(h * 0.5))),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font,
+        lerp_color(pal.text_dim, pal.on_accent, s),
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------------------
+// Painters
+// ---------------------------------------------------------------------------
+
+/// Horizontal gradient band: transparent -> color -> transparent.
+pub fn h_band(painter: &Painter, rect: Rect, color: Color32) {
+    let mut mesh = Mesh::default();
+    let c = rect.center().x;
+    for (x, col) in [(rect.left(), Color32::TRANSPARENT), (c, color), (rect.right(), Color32::TRANSPARENT)] {
+        mesh.colored_vertex(pos2(x, rect.top()), col);
+        mesh.colored_vertex(pos2(x, rect.bottom()), col);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    mesh.add_triangle(2, 3, 4);
+    mesh.add_triangle(3, 5, 4);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Progress bar with smoothed fill, a moving shimmer while active and an
+/// indeterminate sweep when the total size is unknown.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_progress(
+    painter: &Painter,
+    ctx: &Context,
+    id: Id,
+    rect: Rect,
+    frac: Option<f32>,
+    color: Color32,
+    track: Color32,
+    active: bool,
+    time: f64,
+    alpha: f32,
+) {
+    let rad = (rect.height() / 2.0).min(2.0);
+    painter.rect_filled(rect, rad, fade(track, alpha));
+    match frac {
+        Some(f) => {
+            let f = anim::smooth(ctx, id, f.clamp(0.0, 1.0), 5.0);
+            if f <= 0.0005 {
+                return;
+            }
+            let w = (rect.width() * f).max(rect.height());
+            let fill = Rect::from_min_size(rect.min, vec2(w, rect.height()));
+            painter.rect_filled(fill, rad, fade(color, alpha));
+            if active && anim::enabled() {
+                let period = 1.8;
+                let phase = ((time % period) / period) as f32;
+                let band = 50.0;
+                let x = fill.left() - band + (fill.width() + band) * phase;
+                let clip = painter.with_clip_rect(fill.intersect(painter.clip_rect()));
+                h_band(
+                    &clip,
+                    Rect::from_min_max(pos2(x, fill.top()), pos2(x + band, fill.bottom())),
+                    fade(Color32::from_white_alpha(110), alpha),
+                );
+            }
+        }
+        None => {
+            if active {
+                let t = ((time * 0.7) % 1.0) as f32;
+                let p = anim::ease_in_out(if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 });
+                let w = rect.width() * 0.3;
+                let x = rect.left() + (rect.width() - w) * p;
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())),
+                    rad,
+                    fade(color, alpha),
+                );
+            }
+        }
+    }
+}
+
+/// Visualises every connection's byte range and how much of it is done.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_segments(
+    painter: &Painter,
+    ctx: &Context,
+    id: Id,
+    rect: Rect,
+    segments: &[Segment],
+    total: Option<u64>,
+    pal: &Palette,
+    active: bool,
+    time: f64,
+) {
+    painter.rect_filled(rect, 4.0, pal.track);
+    let Some(total) = total.filter(|t| *t > 0) else {
+        paint_progress(painter, ctx, id, rect, None, pal.accent, pal.track, active, time, 1.0);
+        return;
+    };
+    let mut segs = segments.to_vec();
+    segs.sort_by_key(|s| s.start);
+    let clip = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let to_x = |b: u64| rect.left() + rect.width() * (b.min(total) as f64 / total as f64) as f32;
+    for (i, s) in segs.iter().enumerate() {
+        let x0 = to_x(s.start);
+        let x1 = to_x(s.end);
+        let len = s.end.saturating_sub(s.start).max(1);
+        let target = (s.downloaded as f64 / len as f64).min(1.0) as f32;
+        let f = anim::smooth(ctx, id.with(s.start), target, 6.0);
+        let col = if i % 2 == 0 {
+            pal.accent
+        } else {
+            lerp_color(pal.accent, Color32::WHITE, 0.2)
+        };
+        let fill = Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + (x1 - x0) * f, rect.bottom()));
+        clip.rect_filled(fill, 0.0, col);
+        if active && !s.is_done() && f > 0.0 {
+            let pulse = 0.5 + 0.5 * ((time * 5.0 + i as f64 * 0.7).sin() as f32);
+            clip.rect_filled(
+                Rect::from_min_max(pos2(fill.right() - 2.0, rect.top()), pos2(fill.right() + 1.0, rect.bottom())),
+                0.0,
+                fade(Color32::WHITE, 0.35 + 0.55 * pulse),
+            );
+        }
+        if i > 0 {
+            clip.vline(x0, rect.y_range(), Stroke::new(1.5f32, pal.surface));
+        }
+    }
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0f32, pal.border), StrokeKind::Outside);
+}
+
+/// Scrolling speed graph. New samples slide in from the right continuously.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_graph(
+    painter: &Painter,
+    ctx: &Context,
+    id: Id,
+    rect: Rect,
+    history: &VecDeque<f32>,
+    since_sample: f32,
+    pal: &Palette,
+    active: bool,
+    time: f64,
+) {
+    painter.rect_filled(rect, 10.0, pal.surface2);
+    let plot = rect.shrink2(vec2(12.0, 14.0));
+    for k in 1..4 {
+        let y = plot.top() + plot.height() * k as f32 / 4.0;
+        painter.hline(plot.x_range(), y, Stroke::new(1.0f32, fade(pal.border, 0.7)));
+    }
+    let peak = history.iter().copied().fold(0.0f32, f32::max).max(16.0 * 1024.0);
+    let max = anim::smooth(ctx, id.with("max"), peak * 1.2, 4.0);
+
+    if history.len() >= 2 {
+        let dx = plot.width() / (HISTORY_LEN as f32 - 2.0);
+        let frac = if active { (since_sample / 0.5).clamp(0.0, 1.0) } else { 1.0 };
+        let len = history.len();
+        let pts: Vec<Pos2> = history
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let x = plot.right() + dx - (len - 1 - i) as f32 * dx - frac * dx;
+                let y = plot.bottom() - (v / max).clamp(0.0, 1.0) * plot.height();
+                pos2(x, y)
+            })
+            .collect();
+        let clip = painter.with_clip_rect(plot.expand2(vec2(0.0, 4.0)).intersect(painter.clip_rect()));
+
+        let mut mesh = Mesh::default();
+        let top_c = fade(pal.accent, 0.32);
+        let bot_c = Color32::TRANSPARENT;
+        for p in &pts {
+            mesh.colored_vertex(*p, top_c);
+            mesh.colored_vertex(pos2(p.x, plot.bottom()), bot_c);
+        }
+        for i in 0..(pts.len() as u32 - 1) {
+            let a = i * 2;
+            mesh.add_triangle(a, a + 1, a + 2);
+            mesh.add_triangle(a + 1, a + 3, a + 2);
+        }
+        clip.add(Shape::mesh(mesh));
+        clip.add(Shape::line(pts.clone(), Stroke::new(2.0f32, pal.accent)));
+
+        if active {
+            // The live point is where the line crosses the right edge.
+            let a = pts[len - 2];
+            let b = pts[len - 1];
+            let t = if (b.x - a.x).abs() > 0.01 {
+                ((plot.right() - a.x) / (b.x - a.x)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let head = pos2(plot.right(), mix(a.y, b.y, t));
+            let pulse = ((time * 1.4) % 1.0) as f32;
+            dot(painter, head, 3.0 + 8.0 * pulse, fade(pal.accent, 0.35 * (1.0 - pulse)));
+            dot(painter, head, 3.5, pal.accent);
+        }
+    } else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            crate::i18n::tr("graph.empty"),
+            FontId::proportional(12.0),
+            pal.text_faint,
+        );
+    }
+    painter.text(
+        rect.left_top() + vec2(12.0, 8.0),
+        Align2::LEFT_TOP,
+        util::format_speed((max / 1.2) as f64),
+        FontId::proportional(10.5),
+        pal.text_faint,
+    );
+}
+
+pub fn paint_spinner(painter: &Painter, center: Pos2, radius: f32, color: Color32, time: f64) {
+    let t = time as f32;
+    let start = t * 4.5;
+    let sweep = 1.6 + 0.9 * (t * 2.2).sin();
+    let n = 28;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            let a = start + sweep * i as f32 / n as f32;
+            center + vec2(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    painter.add(Shape::line(pts, Stroke::new(2.5f32, color)));
+}
+
+/// Status badge with a dot; the dot emits a pulse ring when `pulse` is Some(0..1).
+pub fn paint_badge(
+    painter: &Painter,
+    left_center: Pos2,
+    text: &str,
+    color: Color32,
+    alpha: f32,
+    pulse: Option<f32>,
+) -> Rect {
+    let font = FontId::proportional(11.5);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, fade(color, alpha));
+    let size = vec2(galley.size().x + 30.0, 22.0);
+    let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 11.0), size);
+    painter.rect_filled(rect, 6.0, fade(color, 0.15 * alpha));
+    let dc = pos2(rect.left() + 11.0, rect.center().y);
+    if let Some(p) = pulse {
+        dot(painter, dc, 3.0 + 4.0 * p, fade(color, 0.4 * (1.0 - p) * alpha));
+    }
+    dot(painter, dc, 3.0, fade(color, alpha));
+    painter.galley(
+        pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    rect
+}
+
+pub fn icon_disc(painter: &Painter, center: Pos2, radius: f32, icon: &str, color: Color32, alpha: f32) {
+    dot(painter, center, radius, fade(color, 0.17 * alpha));
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        icon,
+        FontId::proportional(radius * 0.95),
+        fade(color, alpha),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Brand
+// ---------------------------------------------------------------------------
+
+fn brand_gradient(x: f32, y: f32) -> Color32 {
+    use super::theme::{BRAND_A, BRAND_B, BRAND_MID};
+    // Same axis as the SVG: (64,24) -> (448,488) in 512-unit logo space.
+    let (dx, dy) = (384.0, 464.0);
+    let t = (((x - 64.0) * dx + (y - 24.0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    if t < 0.55 {
+        lerp_color(BRAND_A, BRAND_MID, t / 0.55)
+    } else {
+        lerp_color(BRAND_MID, BRAND_B, (t - 0.55) / 0.45)
+    }
+}
+
+fn rounded_rect_points(r: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
+    use std::f32::consts::FRAC_PI_2;
+    let corners = [
+        (pos2(r.right() - radius, r.top() + radius), -FRAC_PI_2),
+        (pos2(r.right() - radius, r.bottom() - radius), 0.0),
+        (pos2(r.left() + radius, r.bottom() - radius), FRAC_PI_2),
+        (pos2(r.left() + radius, r.top() + radius), 2.0 * FRAC_PI_2),
+    ];
+    let mut pts = Vec::with_capacity(4 * (steps + 1));
+    for (c, start) in corners {
+        for i in 0..=steps {
+            let a = start + FRAC_PI_2 * i as f32 / steps as f32;
+            pts.push(c + vec2(a.cos(), a.sin()) * radius);
+        }
+    }
+    pts
+}
+
+/// The ByteRush logo drawn as vectors (matches assets/icon.svg). With `activity` > 0
+/// the speed streaks stream downward and the arrow bobs, so the logo shows a download is running.
+pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
+    let s = rect.width() / 512.0;
+    let to_screen = |x: f32, y: f32| rect.min + vec2(x * s, y * s);
+    let to_logo = |p: Pos2| ((p.x - rect.min.x) / s, (p.y - rect.min.y) / s);
+    let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(to_screen(x, y), vec2(w * s, h * s));
+
+    let body = r(16.0, 16.0, 480.0, 480.0);
+    let radius = 116.0 * s;
+    // Anti-aliased base, then the gradient and glossy highlight as meshes slightly inset.
+    painter.rect_filled(body, radius, super::theme::BRAND_MID);
+    let pts = rounded_rect_points(body.shrink(0.5), (radius - 0.5).max(0.0), 10);
+    let center = body.center();
+    let (cx, cy) = to_logo(center);
+    let mut grad = Mesh::default();
+    let mut shine = Mesh::default();
+    let shine_at = |y: f32| {
+        let rel = ((y - 16.0) / 480.0).clamp(0.0, 1.0);
+        Color32::from_white_alpha((0.24 * (1.0 - rel / 0.5).max(0.0) * 255.0) as u8)
+    };
+    grad.colored_vertex(center, brand_gradient(cx, cy));
+    shine.colored_vertex(center, shine_at(cy));
+    for p in &pts {
+        let (x, y) = to_logo(*p);
+        grad.colored_vertex(*p, brand_gradient(x, y));
+        shine.colored_vertex(*p, shine_at(y));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        let (a, b) = (1 + i, 1 + (i + 1) % n);
+        grad.add_triangle(0, a, b);
+        shine.add_triangle(0, a, b);
+    }
+    painter.add(Shape::mesh(grad));
+    painter.add(Shape::mesh(shine));
+
+    let activity = if anim::enabled() { activity.clamp(0.0, 1.0) } else { 0.0 };
+    let clip = painter.with_clip_rect(body.shrink(6.0 * s).intersect(painter.clip_rect()));
+    let streaks = [
+        (132.0, 98.0, 34.0, 132.0, 0.45),
+        (346.0, 136.0, 34.0, 104.0, 0.45),
+        (86.0, 162.0, 24.0, 70.0, 0.25),
+        (402.0, 82.0, 24.0, 84.0, 0.25),
+    ];
+    for (k, (x, y, w, h, a)) in streaks.iter().enumerate() {
+        let phase = ((time * 1.7 + k as f64 * 0.31) % 1.0) as f32;
+        let dy = activity * (phase * 110.0 - 40.0);
+        let alpha = a * (1.0 - activity * (1.0 - (phase * std::f32::consts::PI).sin()));
+        let sr = r(*x, y + dy, *w, *h);
+        clip.rect_filled(sr, sr.width() / 2.0, Color32::from_white_alpha((alpha * 255.0) as u8));
+    }
+
+    let bob = activity * ((time * 6.0).sin() as f32) * 6.0;
+    let white = Color32::WHITE;
+    painter.rect_filled(r(212.0, 78.0 + bob, 88.0, 206.0), 10.0 * s, white);
+    painter.add(Shape::convex_polygon(
+        vec![to_screen(150.0, 266.0 + bob), to_screen(362.0, 266.0 + bob), to_screen(256.0, 392.0 + bob)],
+        white,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(r(140.0, 420.0, 232.0, 28.0), 14.0 * s, white);
+}
+
+/// "ByteRush" wordmark: "Byte" in the text colour, "Rush" in the brand gradient.
+pub fn paint_wordmark(painter: &Painter, left_top: Pos2, size: f32, text_color: Color32) -> Rect {
+    use super::theme::{BRAND_B, BRAND_MID};
+    let font = FontId::proportional(size);
+    let byte = painter.layout_no_wrap("Byte".into(), font.clone(), text_color);
+    let mut x = left_top.x + byte.size().x;
+    let h = byte.size().y;
+    painter.galley(left_top, byte, text_color);
+    let letters = ['R', 'u', 's', 'h'];
+    for (i, ch) in letters.iter().enumerate() {
+        let col = lerp_color(BRAND_MID, BRAND_B, i as f32 / (letters.len() - 1) as f32);
+        let g = painter.layout_no_wrap(ch.to_string(), font.clone(), col);
+        let w = g.size().x;
+        painter.galley(pos2(x, left_top.y), g, col);
+        x += w;
+    }
+    Rect::from_min_max(left_top, pos2(x, left_top.y + h))
+}
+
+// ---------------------------------------------------------------------------
+// Vector icons
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Play,
+    Pause,
+    Trash,
+    QueuePlay,
+    QueueStop,
+    Calendar,
+    Gear,
+    Panel,
+    Search,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Draws `icon` centred on `c` inside a `size`-pixel box.
+pub fn paint_icon(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32) {
+    let h = size / 2.0;
+    let pt = |x: f32, y: f32| c + vec2(x * h, y * h);
+    let line = Stroke::new(1.6f32, col);
+    let thin = Stroke::new(1.0f32, col);
+    match icon {
+        Icon::Play => {
+            p.add(Shape::convex_polygon(vec![pt(-0.5, -0.8), pt(0.8, 0.0), pt(-0.5, 0.8)], col, Stroke::NONE));
+        }
+        Icon::Pause => {
+            p.rect_filled(Rect::from_min_max(pt(-0.65, -0.75), pt(-0.15, 0.75)), 1.5, col);
+            p.rect_filled(Rect::from_min_max(pt(0.15, -0.75), pt(0.65, 0.75)), 1.5, col);
+        }
+        Icon::Trash => {
+            p.line_segment([pt(-0.9, -0.55), pt(0.9, -0.55)], line);
+            p.add(Shape::line(vec![pt(-0.3, -0.55), pt(-0.3, -0.85), pt(0.3, -0.85), pt(0.3, -0.55)], line));
+            p.add(Shape::closed_line(vec![pt(-0.65, -0.55), pt(-0.5, 0.85), pt(0.5, 0.85), pt(0.65, -0.55)], line));
+            p.line_segment([pt(-0.17, -0.25), pt(-0.17, 0.55)], thin);
+            p.line_segment([pt(0.17, -0.25), pt(0.17, 0.55)], thin);
+        }
+        Icon::QueuePlay | Icon::QueueStop => {
+            p.line_segment([pt(-0.9, -0.65), pt(0.9, -0.65)], line);
+            p.line_segment([pt(-0.9, -0.05), pt(0.15, -0.05)], line);
+            p.line_segment([pt(-0.9, 0.55), pt(0.0, 0.55)], line);
+            if icon == Icon::QueuePlay {
+                p.add(Shape::convex_polygon(vec![pt(0.35, 0.1), pt(0.95, 0.5), pt(0.35, 0.9)], col, Stroke::NONE));
+            } else {
+                p.rect_filled(Rect::from_min_max(pt(0.32, 0.15), pt(0.92, 0.85)), 1.0, col);
+            }
+        }
+        Icon::Calendar => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.85, -0.65), pt(0.85, 0.85)), 2.5, line, StrokeKind::Middle);
+            p.line_segment([pt(-0.85, -0.2), pt(0.85, -0.2)], line);
+            p.line_segment([pt(-0.4, -0.95), pt(-0.4, -0.45)], line);
+            p.line_segment([pt(0.4, -0.95), pt(0.4, -0.45)], line);
+            p.circle_filled(pt(0.35, 0.35), h * 0.14, col);
+        }
+        Icon::Gear => {
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * h * 0.6, c + d * h * 0.92], Stroke::new(2.6f32, col));
+            }
+            p.circle_stroke(c, h * 0.62, line);
+            p.circle_stroke(c, h * 0.24, line);
+        }
+        Icon::Panel => {
+            let outer = Rect::from_min_max(pt(-0.9, -0.8), pt(0.9, 0.8));
+            p.rect_stroke(outer, 2.5, line, StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(pt(-0.9, 0.2), pt(0.9, 0.8)), 2.0, col.gamma_multiply(0.45));
+            p.line_segment([pt(-0.9, 0.2), pt(0.9, 0.2)], line);
+        }
+        Icon::Search => {
+            p.circle_stroke(pt(-0.15, -0.15), h * 0.55, line);
+            p.line_segment([pt(0.27, 0.27), pt(0.85, 0.85)], Stroke::new(2.0f32, col));
+        }
+        Icon::Minimize => {
+            p.line_segment([pt(-0.5, 0.0), pt(0.5, 0.0)], thin);
+        }
+        Icon::Maximize => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.5, -0.5), pt(0.5, 0.5)), 1.0, thin, StrokeKind::Middle);
+        }
+        Icon::Restore => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.5, -0.25), pt(0.25, 0.5)), 1.0, thin, StrokeKind::Middle);
+            p.add(Shape::line(vec![pt(-0.25, -0.25), pt(-0.25, -0.5), pt(0.5, -0.5), pt(0.5, 0.25), pt(0.25, 0.25)], thin));
+        }
+        Icon::Close => {
+            p.line_segment([pt(-0.5, -0.5), pt(0.5, 0.5)], thin);
+            p.line_segment([pt(0.5, -0.5), pt(-0.5, 0.5)], thin);
+        }
+    }
+}
+
+/// Square icon button with animated hover/press, an optional "on" state and a tooltip.
+pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, enabled: bool, on: bool) -> Response {
+    let (_, rect) = ui.allocate_space(vec2(34.0, 34.0));
+    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    let ctx = ui.ctx();
+    let hover = anim::bool_anim(ctx, id.with("h"), enabled && resp.hovered(), 18.0);
+    let press = anim::bool_anim(ctx, id.with("p"), enabled && resp.is_pointer_button_down_on(), 30.0);
+    let en = anim::bool_anim(ctx, id.with("e"), enabled, 9.0);
+    let onf = anim::bool_anim(ctx, id.with("on"), on, 12.0);
+    let painter = ui.painter();
+    let bg = rect.shrink(1.0 + press * 2.0);
+    let fill = lerp_color(fade(pal.row_hover, hover * 1.6), pal.accent_soft, onf);
+    if hover > 0.001 || onf > 0.001 {
+        painter.rect_filled(bg, 9.0, fill);
+    }
+    let col = lerp_color(lerp_color(pal.text_dim, pal.text, hover), pal.accent, onf);
+    paint_icon(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)));
+    let resp = resp.on_hover_text(tip);
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}

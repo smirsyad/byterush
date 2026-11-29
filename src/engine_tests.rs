@@ -1,0 +1,348 @@
+use super::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const TOO_MANY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+#[test]
+fn rate_limited_server_still_completes_with_fewer_connections() {
+    let e = env("ratelimit");
+    let data = Arc::new(pattern(6 * 1024 * 1024));
+    // Allows 2 downloads at a time (+1 for the probe that may still be closing).
+    let port = e.rt.block_on(serve_full(data.clone(), true, 2, None, 3));
+    let id = add(&e, port, 8);
+    let rec = wait(&e, id, 60, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i.wrapping_mul(31) ^ (i >> 9)) as u8).collect()
+}
+
+/// Minimal HTTP file server. `ranges` toggles Range support; `delay_ms` throttles each 16 KB chunk.
+async fn serve(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64) -> u16 {
+    serve_auth(data, ranges, delay_ms, None).await
+}
+
+/// Like `serve`, but answers 403 unless the request carries `cookie: <required>`.
+async fn serve_auth(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64, required: Option<&'static str>) -> u16 {
+    serve_full(data, ranges, delay_ms, required, usize::MAX).await
+}
+
+/// Full test server: answers 429 while more than `max_conns` downloads are in flight.
+async fn serve_full(
+    data: Arc<Vec<u8>>,
+    ranges: bool,
+    delay_ms: u64,
+    required: Option<&'static str>,
+    max_conns: usize,
+) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { return };
+            let data = data.clone();
+            let in_flight = in_flight.clone();
+            tokio::spawn(async move {
+                struct Slot(Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for Slot {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Relaxed);
+                    }
+                }
+                let _slot = Slot(in_flight.clone());
+                if in_flight.fetch_add(1, Relaxed) >= max_conns {
+                    let _ = s.write_all(TOO_MANY).await;
+                    return;
+                }
+                let mut buf = [0u8; 8192];
+                let mut req = Vec::new();
+                loop {
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_lowercase();
+                let range = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range: bytes="))
+                    .map(|r| r.trim().to_string());
+                if text.contains("referer: https://reject.me") {
+                    return; // drop the connection without answering
+                }
+                if let Some(c) = required {
+                    if !text.contains(&format!("cookie: {c}")) {
+                        let _ = s.write_all(FORBIDDEN).await;
+                        return;
+                    }
+                }
+                let total = data.len();
+                let (status, start, end) = match (ranges, range) {
+                    (true, Some(r)) => {
+                        let (a, b) = r.split_once('-').unwrap();
+                        let a: usize = a.parse().unwrap();
+                        let b = if b.is_empty() {
+                            total - 1
+                        } else {
+                            b.parse::<usize>().unwrap().min(total - 1)
+                        };
+                        (206, a, b + 1)
+                    }
+                    _ => (200, 0, total),
+                };
+                let mut head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    end - start
+                );
+                if status == 206 {
+                    head += &format!("Content-Range: bytes {}-{}/{}\r\n", start, end - 1, total);
+                }
+                head += "\r\n";
+                if s.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                for chunk in data[start..end].chunks(16 * 1024) {
+                    if s.write_all(chunk).await.is_err() {
+                        return;
+                    }
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+struct Env {
+    rt: tokio::runtime::Runtime,
+    dir: PathBuf,
+    engine: Engine,
+}
+
+fn env(name: &str) -> Env {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("byterush-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::with_data_file(rt.handle().clone(), dir.join("state.json"));
+    Env { rt, dir, engine }
+}
+
+fn add(e: &Env, port: u16, conns: u8) -> u64 {
+    e.engine.add(AddOptions {
+        url: format!("http://127.0.0.1:{port}/files/data.bin"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: conns,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    })
+}
+
+fn wait(e: &Env, id: u64, secs: u64, cond: impl Fn(&Item) -> bool) -> DownloadRecord {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let item = e.engine.items().into_iter().find(|i| i.id == id).unwrap();
+        if cond(&item) {
+            return item.rec.lock().clone();
+        }
+        if let Status::Failed(err) = &item.rec.lock().status {
+            panic!("download failed: {err}");
+        }
+        assert!(Instant::now() < deadline, "timed out; status {:?}", item.rec.lock().status);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn multi_connection_download_is_byte_exact() {
+    let e = env("multi");
+    let data = Arc::new(pattern(5 * 1024 * 1024 + 12_345));
+    // Throttled a little so the parts can be inspected mid-download.
+    let port = e.rt.block_on(serve(data.clone(), true, 1));
+    let id = add(&e, port, 8);
+    let live = wait(&e, id, 30, |i| i.rec.lock().status == Status::Downloading);
+    assert!(live.segments.len() >= 8, "expected 8+ parts, got {}", live.segments.len());
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert!(rec.resumable);
+    assert_eq!(rec.total_size, Some(data.len() as u64));
+    // Finished downloads keep only their size, not the part map.
+    assert!(rec.segments.is_empty());
+    assert_eq!(rec.downloaded(), data.len() as u64);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+#[test]
+fn pause_then_resume_completes_correctly() {
+    let e = env("resume");
+    let data = Arc::new(pattern(8 * 1024 * 1024));
+    // About 3 MB/s per connection so the pause lands mid-download.
+    let port = e.rt.block_on(serve(data.clone(), true, 5));
+    let id = add(&e, port, 4);
+    wait(&e, id, 10, |i| i.rec.lock().downloaded() > 512 * 1024);
+    e.engine.pause(id);
+    let paused = wait(&e, id, 10, |i| !i.is_running());
+    assert_eq!(paused.status, Status::Stopped);
+    let done_at_pause = paused.downloaded();
+    assert!(done_at_pause > 0 && done_at_pause < data.len() as u64, "paused at {done_at_pause}");
+
+    e.engine.start(id);
+    let rec = wait(&e, id, 40, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+    assert_eq!(rec.downloaded(), data.len() as u64);
+}
+
+#[test]
+fn server_without_range_support_uses_single_stream() {
+    let e = env("norange");
+    let data = Arc::new(pattern(1024 * 1024 + 7));
+    let port = e.rt.block_on(serve(data.clone(), false, 1));
+    let id = add(&e, port, 8);
+    let live = wait(&e, id, 30, |i| i.rec.lock().status == Status::Downloading);
+    assert_eq!(live.segments.len(), 1);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert!(!rec.resumable);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+#[test]
+fn speed_limit_is_respected() {
+    let e = env("limit");
+    let data = Arc::new(pattern(1024 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let mut s = e.engine.settings();
+    s.speed_limit_enabled = true;
+    s.speed_limit_kbps = 512;
+    e.engine.update_settings(s);
+    let t0 = Instant::now();
+    let id = add(&e, port, 4);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    let secs = t0.elapsed().as_secs_f64();
+    // 1 MB at 512 KB/s takes about 2 s (the small burst allowance makes it slightly faster).
+    assert!(secs > 1.4, "finished too fast: {secs:.2}s");
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+#[test]
+fn file_names_and_headers() {
+    assert_eq!(
+        util::parse_content_disposition(r#"attachment; filename="a b.zip""#),
+        Some("a b.zip".into())
+    );
+    assert_eq!(
+        util::parse_content_disposition("attachment; filename=x.bin; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"),
+        Some("résumé.pdf".into())
+    );
+    let e = env("names");
+    let data = Arc::new(pattern(4096));
+    let port = e.rt.block_on(serve(data, true, 0));
+    let a = add(&e, port, 1);
+    let b = add(&e, port, 1);
+    let ra = wait(&e, a, 10, |i| i.rec.lock().status == Status::Completed);
+    let rb = wait(&e, b, 10, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(ra.file_name, "data.bin");
+    assert_eq!(rb.file_name, "data (1).bin");
+}
+
+#[test]
+fn browser_session_headers_are_forwarded() {
+    let e = env("cookies");
+    let data = Arc::new(pattern(3 * 1024 * 1024));
+    let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
+    let id = e.engine.add(AddOptions {
+        url: format!("http://127.0.0.1:{port}/private/file.bin"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 4,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: vec![
+            ("cookie".into(), "session=abc123".into()),
+            ("referer".into(), "https://example.com/page".into()),
+        ],
+    });
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+    // The cookie is forgotten once the download is done; the referer is kept.
+    assert!(rec.headers.iter().all(|(k, _)| k != "cookie"));
+    assert!(rec.headers.iter().any(|(k, _)| k == "referer"));
+}
+
+#[test]
+fn rejected_browser_headers_fall_back_to_cookie_only() {
+    let e = env("fallback");
+    let data = Arc::new(pattern(1024 * 1024));
+    // This server drops any request carrying a referer, like some bot-protected mirrors do.
+    let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
+    let id = e.engine.add(AddOptions {
+        url: format!("http://127.0.0.1:{port}/f.bin"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 2,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: vec![
+            ("cookie".into(), "session=abc123".into()),
+            ("referer".into(), "https://reject.me/".into()),
+        ],
+    });
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+    assert!(rec.headers.iter().all(|(k, _)| k != "referer"), "referer should have been dropped");
+}
+
+/// Load/save cost for a large history. Run with:
+///   BYTERUSH_BENCH_STATE=<state.json> cargo test --release bench_history -- --ignored --nocapture
+#[test]
+#[ignore]
+fn bench_history() {
+    let Some(src) = std::env::var_os("BYTERUSH_BENCH_STATE") else { return };
+    let e = env("bench");
+    let file = e.dir.join("state.json");
+    std::fs::copy(&src, &file).unwrap();
+    let t = Instant::now();
+    let engine = Engine::with_data_file(e.rt.handle().clone(), file.clone());
+    let load = t.elapsed();
+    let n = engine.items().len();
+    let mut saves = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        engine.0.save();
+        saves.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let size = std::fs::metadata(&file).unwrap().len();
+    let t = Instant::now();
+    for _ in 0..20 {
+        engine.0.tick_stats(0.5);
+    }
+    let tick = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    println!(
+        "BENCH {n} records: load {:.1} ms, save avg {:.1} ms (max {:.1}), file {:.2} MB, tick_stats {:.3} ms",
+        load.as_secs_f64() * 1000.0,
+        saves.iter().sum::<f64>() / saves.len() as f64,
+        saves.iter().cloned().fold(0.0, f64::max),
+        size as f64 / 1_048_576.0,
+        tick
+    );
+}

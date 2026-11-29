@@ -1,0 +1,330 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const MAIN_QUEUE: u64 = 1;
+pub const OPEN_END: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Category {
+    Compressed,
+    Documents,
+    Music,
+    Programs,
+    Video,
+    Images,
+    Other,
+}
+
+impl Category {
+    pub const ALL: [Category; 7] = [
+        Category::Compressed,
+        Category::Documents,
+        Category::Music,
+        Category::Programs,
+        Category::Video,
+        Category::Images,
+        Category::Other,
+    ];
+
+    pub fn from_file_name(name: &str) -> Self {
+        let Some((_, ext)) = name.rsplit_once('.') else {
+            return Category::Other;
+        };
+        match ext.to_ascii_lowercase().as_str() {
+            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "tgz" | "zst" | "iso" | "cab"
+            | "lz" | "lzma" => Category::Compressed,
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "rtf" | "odt"
+            | "ods" | "odp" | "epub" | "csv" | "md" => Category::Documents,
+            "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" => {
+                Category::Music
+            }
+            "exe" | "msi" | "apk" | "dmg" | "pkg" | "deb" | "rpm" | "appimage" | "bat" | "sh"
+            | "jar" | "msix" => Category::Programs,
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
+            | "3gp" | "ts" => Category::Video,
+            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "tiff" | "ico" | "heic"
+            | "psd" => Category::Images,
+            _ => Category::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Category::Compressed => "cat.compressed",
+            Category::Documents => "cat.documents",
+            Category::Music => "cat.music",
+            Category::Programs => "cat.programs",
+            Category::Video => "cat.video",
+            Category::Images => "cat.images",
+            Category::Other => "cat.other",
+        })
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Category::Compressed => "📦",
+            Category::Documents => "📄",
+            Category::Music => "🎵",
+            Category::Programs => "💾",
+            Category::Video => "🎬",
+            Category::Images => "🖼",
+            Category::Other => "📎",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    Stopped,
+    Connecting,
+    Downloading,
+    Completed,
+    Failed(String),
+}
+
+/// A byte range of the target file. `end` is exclusive; `OPEN_END` means unknown length.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub start: u64,
+    pub end: u64,
+    pub downloaded: u64,
+}
+
+impl Segment {
+    pub fn pos(&self) -> u64 {
+        self.start + self.downloaded
+    }
+    pub fn is_open(&self) -> bool {
+        self.end == OPEN_END
+    }
+    pub fn remaining(&self) -> u64 {
+        if self.is_open() {
+            u64::MAX
+        } else {
+            self.end.saturating_sub(self.pos())
+        }
+    }
+    pub fn is_done(&self) -> bool {
+        !self.is_open() && self.pos() >= self.end
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DownloadRecord {
+    pub id: u64,
+    pub url: String,
+    pub file_name: String,
+    pub save_dir: PathBuf,
+    pub total_size: Option<u64>,
+    pub resumable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<Segment>,
+    pub status: Status,
+    pub added_at: i64,
+    pub completed_at: Option<i64>,
+    pub connections: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed_limit_kbps: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Headers,
+}
+
+/// Extra request headers, e.g. a browser session's cookie and referer.
+pub type Headers = Vec<(String, String)>;
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+impl DownloadRecord {
+    pub fn path(&self) -> PathBuf {
+        self.save_dir.join(&self.file_name)
+    }
+    pub fn downloaded(&self) -> u64 {
+        // Finished downloads drop their part map; their size is the amount downloaded.
+        match (&self.status, self.total_size) {
+            (Status::Completed, Some(total)) => total,
+            _ => self.segments.iter().map(|s| s.downloaded).sum(),
+        }
+    }
+    pub fn category(&self) -> Category {
+        Category::from_file_name(&self.file_name)
+    }
+    pub fn host(&self) -> String {
+        url::Url::parse(&self.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Schedule {
+    pub enabled: bool,
+    pub start_h: u8,
+    pub start_m: u8,
+    pub stop_enabled: bool,
+    pub stop_h: u8,
+    pub stop_m: u8,
+    /// Monday first.
+    pub days: [bool; 7],
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_h: 2,
+            start_m: 0,
+            stop_enabled: false,
+            stop_h: 7,
+            stop_m: 0,
+            days: [true; 7],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Queue {
+    pub id: u64,
+    pub name: String,
+    pub max_concurrent: usize,
+    #[serde(default)]
+    pub schedule: Schedule,
+    #[serde(skip)]
+    pub active: bool,
+    #[serde(skip)]
+    pub last_start_key: Option<i64>,
+    #[serde(skip)]
+    pub last_stop_key: Option<i64>,
+}
+
+impl Queue {
+    pub fn new(id: u64, name: &str) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            max_concurrent: 2,
+            schedule: Schedule::default(),
+            active: false,
+            last_start_key: None,
+            last_stop_key: None,
+        }
+    }
+
+    /// The name to show: the built-in queue is translated until the user renames it.
+    pub fn display_name(&self) -> &str {
+        if self.id == MAIN_QUEUE && self.name == "Main queue" {
+            crate::i18n::tr("q.main_name")
+        } else {
+            &self.name
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseAction {
+    /// Ask the first time (and every time, unless the user ticks "remember").
+    Ask,
+    /// Hide to the system tray; downloads keep running.
+    Tray,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThemeId {
+    /// Graphite or Daylight, following the OS setting.
+    System,
+    #[serde(alias = "Dark")]
+    Graphite,
+    Midnight,
+    Abyss,
+    Ember,
+    #[serde(alias = "Light")]
+    Daylight,
+    Paper,
+    Frost,
+    Contrast,
+}
+
+impl ThemeId {
+    pub const ALL: [ThemeId; 9] = [
+        ThemeId::System,
+        ThemeId::Graphite,
+        ThemeId::Midnight,
+        ThemeId::Abyss,
+        ThemeId::Ember,
+        ThemeId::Daylight,
+        ThemeId::Paper,
+        ThemeId::Frost,
+        ThemeId::Contrast,
+    ];
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            ThemeId::System => "theme.system",
+            ThemeId::Graphite => "theme.graphite",
+            ThemeId::Midnight => "theme.midnight",
+            ThemeId::Abyss => "theme.abyss",
+            ThemeId::Ember => "theme.ember",
+            ThemeId::Daylight => "theme.daylight",
+            ThemeId::Paper => "theme.paper",
+            ThemeId::Frost => "theme.frost",
+            ThemeId::Contrast => "theme.contrast",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub download_dir: PathBuf,
+    pub connections: u8,
+    pub speed_limit_enabled: bool,
+    pub speed_limit_kbps: u64,
+    pub max_retries: u32,
+    pub theme: ThemeId,
+    pub accent: usize,
+    pub anim_speed: f32,
+    pub reduce_motion: bool,
+    pub notify: bool,
+    pub integration: bool,
+    pub port: u16,
+    pub language: crate::i18n::Language,
+    /// Hide the OS title bar and put window controls in the app's own top bar.
+    pub compact_titlebar: bool,
+    /// What the window's close button does.
+    pub close_action: CloseAction,
+    /// Windows notifications for finished/failed downloads while ByteRush isn't in front.
+    pub desktop_notify: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let download_dir = directories::UserDirs::new()
+            .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+            .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            download_dir,
+            connections: 8,
+            speed_limit_enabled: false,
+            speed_limit_kbps: 2048,
+            max_retries: 5,
+            theme: ThemeId::Graphite,
+            accent: 0,
+            anim_speed: 1.0,
+            reduce_motion: false,
+            notify: true,
+            integration: true,
+            port: 15160,
+            language: crate::i18n::Language::System,
+            compact_titlebar: false,
+            close_action: CloseAction::Ask,
+            desktop_notify: true,
+        }
+    }
+}

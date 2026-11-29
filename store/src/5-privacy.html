@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="store.css" />
+    <style>
+      .text {
+        position: absolute;
+        left: 64px;
+        top: 72px;
+        width: 470px;
+        display: grid;
+        gap: 24px;
+      }
+      /* Capture + Privacy sections of the options page (2x capture, shown at 1x). */
+      .options {
+        position: absolute;
+        left: 556px;
+        top: 88px;
+        width: 692px;
+        height: 625px;
+        border-radius: 18px;
+        background-image: url("captures/ext_options.png");
+        background-size: 760px 1150px;
+        background-position: -34px -280px;
+        background-color: #111318;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="text">
+      <div class="brand"><img src="icon.png" alt="" /><span>Byte<span class="grad">Rush</span></span></div>
+      <h1>Private<br /><span class="grad">by design.</span></h1>
+      <p class="sub">The extension talks only to the ByteRush app on your own computer. Nothing is sent anywhere else.</p>
+      <ul class="points">
+        <li>Links go only to 127.0.0.1</li>
+        <li>Cookies are shared only for the link you download</li>
+        <li>Nothing downloads without your OK</li>
+        <li>You choose file types and excluded sites</li>
+      </ul>
+    </div>
+    <div class="glow" style="left: 680px; top: 220px; width: 460px; height: 380px"></div>
+    <div class="shot options"></div>
+  </body>
+</html>

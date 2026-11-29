@@ -1,0 +1,1277 @@
+//! Download engine: multi-connection segmented downloads with dynamic segment
+//! splitting, resume, retries, per-download + global speed limits, queues and
+//! a time-based scheduler. All network work runs on a tokio runtime; the UI
+//! only reads shared state.
+
+use crate::model::*;
+use crate::util;
+use anyhow::{anyhow, bail, Context as _, Result};
+use futures_util::StreamExt;
+use parking_lot::{Mutex, RwLock};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, RANGE};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::runtime::Handle;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+pub const HISTORY_LEN: usize = 90;
+/// A running segment is only split if at least this much remains.
+const MIN_SPLIT: u64 = 2 * 1024 * 1024;
+/// Minimum size of an initial part.
+const MIN_PART: u64 = 256 * 1024;
+
+pub enum Event {
+    Completed { name: String },
+    Failed { name: String, error: String },
+    AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers },
+    QueueFinished(String),
+    SchedulerStarted(String),
+    SchedulerStopped(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum IntegrationState {
+    Disabled,
+    Starting,
+    Listening(u16),
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ProbeInfo {
+    pub size: Option<u64>,
+    pub resumable: bool,
+    pub file_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ProbeState {
+    Idle,
+    Loading(String),
+    Done(String, Result<ProbeInfo, String>),
+}
+
+pub struct AddOptions {
+    pub url: String,
+    pub file_name: Option<String>,
+    pub save_dir: PathBuf,
+    pub connections: u8,
+    pub queue_id: Option<u64>,
+    pub start: bool,
+    pub size_hint: Option<u64>,
+    pub resumable_hint: bool,
+    /// Browser session headers (cookie, referer, user-agent) sent with every request.
+    pub headers: Headers,
+}
+
+fn with_headers(mut req: reqwest::RequestBuilder, headers: &Headers) -> reqwest::RequestBuilder {
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    req
+}
+
+// ---------------------------------------------------------------------------
+// Speed limiter (token bucket that allows short debt)
+// ---------------------------------------------------------------------------
+
+pub struct Limiter {
+    rate: AtomicU64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl Limiter {
+    pub fn new(rate: u64) -> Self {
+        Self {
+            rate: AtomicU64::new(rate),
+            state: Mutex::new((0.0, Instant::now())),
+        }
+    }
+
+    pub fn set_rate(&self, rate: u64) {
+        self.rate.store(rate, Relaxed);
+    }
+
+    pub async fn acquire(&self, n: usize) {
+        let rate = self.rate.load(Relaxed);
+        if rate == 0 {
+            return;
+        }
+        let wait = {
+            let mut st = self.state.lock();
+            let now = Instant::now();
+            let elapsed = now.duration_since(st.1).as_secs_f64();
+            st.1 = now;
+            let burst = (rate as f64 * 0.2).max(32.0 * 1024.0);
+            st.0 = (st.0 + elapsed * rate as f64).min(burst);
+            st.0 -= n as f64;
+            if st.0 < 0.0 {
+                -st.0 / rate as f64
+            } else {
+                0.0
+            }
+        };
+        if wait > 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(wait.min(5.0))).await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct Stats {
+    pub speed: f64,
+    pub history: VecDeque<f32>,
+    pub samples: u64,
+    pub last_sample: Option<Instant>,
+    last_total: u64,
+}
+
+pub struct Item {
+    pub id: u64,
+    pub rec: Mutex<DownloadRecord>,
+    pub stats: Mutex<Stats>,
+    counter: AtomicU64,
+    limiter: Limiter,
+    task: Mutex<Option<CancellationToken>>,
+    user_paused: AtomicBool,
+    /// Mirrors `task.is_some()` so the UI can check it every frame without locking.
+    running: AtomicBool,
+    /// Bumped whenever the record changes in a way the UI should pick up.
+    version: AtomicU64,
+}
+
+impl Item {
+    fn new(rec: DownloadRecord) -> Arc<Self> {
+        Arc::new(Self {
+            id: rec.id,
+            limiter: Limiter::new(rec.speed_limit_kbps.saturating_mul(1024)),
+            rec: Mutex::new(rec),
+            stats: Mutex::new(Stats::default()),
+            counter: AtomicU64::new(0),
+            task: Mutex::new(None),
+            user_paused: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            version: AtomicU64::new(0),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Relaxed)
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.load(Relaxed)
+    }
+
+    fn touch(&self) {
+        self.version.fetch_add(1, Relaxed);
+    }
+
+    pub fn user_paused(&self) -> bool {
+        self.user_paused.load(Relaxed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Persist {
+    next_id: u64,
+    downloads: Vec<DownloadRecord>,
+    queues: Vec<Queue>,
+    settings: Settings,
+}
+
+pub struct Inner {
+    rt: Handle,
+    client: reqwest::Client,
+    items: RwLock<Vec<Arc<Item>>>,
+    queues: RwLock<Vec<Queue>>,
+    settings: RwLock<Settings>,
+    global: Limiter,
+    events: Mutex<Vec<Event>>,
+    next_id: AtomicU64,
+    dirty: AtomicBool,
+    /// Download progress changed but nothing else: saved on a slower cadence.
+    progress_dirty: AtomicBool,
+    /// Bumped when downloads are added or removed.
+    generation: AtomicU64,
+    ctx: OnceLock<egui::Context>,
+    /// Called when something needs the user (a link sent from the browser), even if the
+    /// window is hidden in the tray and receiving no frames.
+    attention: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    data_file: PathBuf,
+    integration: Mutex<IntegrationState>,
+    integration_token: Mutex<Option<CancellationToken>>,
+}
+
+#[derive(Clone)]
+pub struct Engine(Arc<Inner>);
+
+fn data_dir() -> PathBuf {
+    directories::ProjectDirs::from("app", "ByteRush", "ByteRush")
+        .map(|p| p.data_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Engine {
+    pub fn new(rt: Handle) -> Self {
+        Self::with_data_file(rt, data_dir().join("state.json"))
+    }
+
+    pub fn with_data_file(rt: Handle, data_file: PathBuf) -> Self {
+        let t0 = Instant::now();
+        let bytes = std::fs::read(&data_file).ok();
+        let size = bytes.as_ref().map_or(0, |b| b.len());
+        let persist: Persist = bytes
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        crate::perf::note(&format!(
+            "load: {} records, {:.2} MB state file, {:.1} ms",
+            persist.downloads.len(),
+            size as f64 / 1_048_576.0,
+            t0.elapsed().as_secs_f64() * 1000.0
+        ));
+
+        let mut queues = persist.queues;
+        if !queues.iter().any(|q| q.id == MAIN_QUEUE) {
+            queues.insert(0, Queue::new(MAIN_QUEUE, "Main queue"));
+        }
+        let mut next_id = persist.next_id.max(MAIN_QUEUE + 1);
+        for q in &queues {
+            next_id = next_id.max(q.id + 1);
+        }
+        let items: Vec<Arc<Item>> = persist
+            .downloads
+            .into_iter()
+            .map(|mut r| {
+                if matches!(r.status, Status::Connecting | Status::Downloading) {
+                    r.status = Status::Stopped;
+                }
+                if r.status == Status::Completed {
+                    r.segments.clear();
+                }
+                next_id = next_id.max(r.id + 1);
+                Item::new(r)
+            })
+            .collect();
+
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("ByteRush/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(40))
+            .pool_max_idle_per_host(32)
+            .build()
+            .expect("failed to build HTTP client");
+
+        let settings = persist.settings;
+        let global = Limiter::new(global_rate(&settings));
+
+        Self(Arc::new(Inner {
+            rt,
+            client,
+            items: RwLock::new(items),
+            queues: RwLock::new(queues),
+            settings: RwLock::new(settings),
+            global,
+            events: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(next_id),
+            dirty: AtomicBool::new(false),
+            progress_dirty: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            ctx: OnceLock::new(),
+            attention: OnceLock::new(),
+            data_file,
+            integration: Mutex::new(IntegrationState::Disabled),
+            integration_token: Mutex::new(None),
+        }))
+    }
+
+    pub fn attach_ctx(&self, ctx: egui::Context) {
+        let _ = self.0.ctx.set(ctx);
+    }
+
+    pub fn set_attention_handler(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.0.attention.set(Box::new(f));
+    }
+
+    pub fn start_background(&self) {
+        self.0.rt.spawn(tick_loop(self.0.clone()));
+        self.restart_integration();
+    }
+
+    fn restart_integration(&self) {
+        if let Some(t) = self.0.integration_token.lock().take() {
+            t.cancel();
+        }
+        let s = self.settings();
+        if s.integration {
+            let token = CancellationToken::new();
+            *self.0.integration_token.lock() = Some(token.clone());
+            self.0.set_integration(IntegrationState::Starting);
+            self.0
+                .rt
+                .spawn(crate::integration::serve(self.0.clone(), s.port, token));
+        } else {
+            self.0.set_integration(IntegrationState::Disabled);
+        }
+    }
+
+    /// Changes whenever downloads are added or removed.
+    pub fn generation(&self) -> u64 {
+        self.0.generation.load(Relaxed)
+    }
+
+    pub fn items(&self) -> Vec<Arc<Item>> {
+        self.0.items.read().clone()
+    }
+    pub fn queues(&self) -> Vec<Queue> {
+        self.0.queues.read().clone()
+    }
+    pub fn settings(&self) -> Settings {
+        self.0.settings.read().clone()
+    }
+    pub fn integration_state(&self) -> IntegrationState {
+        self.0.integration.lock().clone()
+    }
+    pub fn drain_events(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.0.events.lock())
+    }
+
+    pub fn update_settings(&self, s: Settings) {
+        let old = std::mem::replace(&mut *self.0.settings.write(), s.clone());
+        self.0.global.set_rate(global_rate(&s));
+        if old.integration != s.integration || old.port != s.port {
+            self.restart_integration();
+        }
+        self.0.mark_dirty();
+    }
+
+    pub fn add(&self, o: AddOptions) -> u64 {
+        let inner = &self.0;
+        let base = o
+            .file_name
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| util::filename_from_url(&o.url))
+            .unwrap_or_else(|| "download".into());
+        let base = util::sanitize_filename(&base);
+        let name = {
+            let items = inner.items.read();
+            let taken: Vec<String> = items
+                .iter()
+                .filter_map(|i| {
+                    let r = i.rec.lock();
+                    (r.save_dir == o.save_dir).then(|| r.file_name.to_lowercase())
+                })
+                .collect();
+            util::unique_name(&o.save_dir, &base, |c| taken.contains(&c.to_lowercase()))
+        };
+        let id = inner.next_id.fetch_add(1, Relaxed);
+        let rec = DownloadRecord {
+            id,
+            url: o.url,
+            file_name: name,
+            save_dir: o.save_dir,
+            total_size: o.size_hint,
+            resumable: o.resumable_hint,
+            segments: Vec::new(),
+            status: Status::Stopped,
+            added_at: util::now_unix(),
+            completed_at: None,
+            connections: o.connections.clamp(1, 32),
+            speed_limit_kbps: 0,
+            queue_id: o.queue_id,
+            headers: o.headers,
+        };
+        inner.items.write().push(Item::new(rec));
+        inner.generation.fetch_add(1, Relaxed);
+        inner.mark_dirty();
+        if o.start {
+            inner.start(id);
+        }
+        inner.repaint();
+        id
+    }
+
+    pub fn start(&self, id: u64) {
+        self.0.start(id);
+    }
+    pub fn pause(&self, id: u64) {
+        self.0.pause(id);
+    }
+    pub fn restart(&self, id: u64) {
+        let Some(item) = self.0.find(id) else { return };
+        if item.is_running() {
+            return;
+        }
+        {
+            let mut r = item.rec.lock();
+            r.segments.clear();
+            r.total_size = None;
+            r.status = Status::Stopped;
+            r.completed_at = None;
+        }
+        item.touch();
+        self.0.start(id);
+    }
+
+    pub fn remove(&self, ids: &[u64], delete_files: bool) {
+        let wanted: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        let removed: Vec<Arc<Item>> = {
+            let mut items = self.0.items.write();
+            let (rm, keep): (Vec<_>, Vec<_>) =
+                items.drain(..).partition(|i| wanted.contains(&i.id));
+            *items = keep;
+            rm
+        };
+        self.0.generation.fetch_add(1, Relaxed);
+        for item in removed {
+            if let Some(t) = item.task.lock().as_ref() {
+                t.cancel();
+            }
+            if delete_files {
+                let path = item.rec.lock().path();
+                let item = item.clone();
+                self.0.rt.spawn(async move {
+                    for _ in 0..100 {
+                        if !item.is_running() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let _ = std::fs::remove_file(&path);
+                });
+            }
+        }
+        self.0.mark_dirty();
+    }
+
+    pub fn set_queue(&self, ids: &[u64], queue: Option<u64>) {
+        let wanted: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        for item in self.0.items.read().iter().filter(|i| wanted.contains(&i.id)) {
+            item.rec.lock().queue_id = queue;
+            item.touch();
+        }
+        self.0.mark_dirty();
+    }
+
+    pub fn add_queue(&self, name: &str) -> u64 {
+        let id = self.0.next_id.fetch_add(1, Relaxed);
+        self.0.queues.write().push(Queue::new(id, name));
+        self.0.mark_dirty();
+        id
+    }
+
+    pub fn update_queue(&self, q: &Queue) {
+        if let Some(e) = self.0.queues.write().iter_mut().find(|e| e.id == q.id) {
+            e.name = q.name.clone();
+            e.max_concurrent = q.max_concurrent.max(1);
+            e.schedule = q.schedule.clone();
+        }
+        self.0.mark_dirty();
+    }
+
+    pub fn remove_queue(&self, id: u64) {
+        if id == MAIN_QUEUE {
+            return;
+        }
+        self.0.stop_queue(id);
+        self.0.queues.write().retain(|q| q.id != id);
+        for item in self.0.items.read().iter() {
+            let mut r = item.rec.lock();
+            if r.queue_id == Some(id) {
+                r.queue_id = Some(MAIN_QUEUE);
+            }
+        }
+        self.0.mark_dirty();
+    }
+
+    pub fn start_queue(&self, id: u64) {
+        self.0.start_queue(id);
+    }
+    pub fn stop_queue(&self, id: u64) {
+        self.0.stop_queue(id);
+    }
+
+    pub fn probe(&self, url: String, headers: Headers, slot: Arc<Mutex<ProbeState>>) {
+        *slot.lock() = ProbeState::Loading(url.clone());
+        let inner = self.0.clone();
+        self.0.rt.spawn(async move {
+            let res = tokio::time::timeout(Duration::from_secs(20), probe_adaptive(&inner.client, &url, &headers))
+                .await
+                .map_err(|_| anyhow!("timed out"))
+                .and_then(|r| r)
+                .map(|(info, _)| info)
+                .map_err(|e| short_error(&e));
+            let mut s = slot.lock();
+            if matches!(&*s, ProbeState::Loading(u) if *u == url) {
+                *s = ProbeState::Done(url, res);
+            }
+            drop(s);
+            inner.repaint();
+        });
+    }
+
+    pub fn shutdown(&self) {
+        for item in self.0.items.read().iter() {
+            if let Some(t) = item.task.lock().as_ref() {
+                t.cancel();
+            }
+        }
+        // Running items are persisted as Stopped; recorded progress is always <= bytes on disk.
+        self.0.save();
+    }
+}
+
+fn global_rate(s: &Settings) -> u64 {
+    if s.speed_limit_enabled {
+        s.speed_limit_kbps.max(1).saturating_mul(1024)
+    } else {
+        0
+    }
+}
+
+fn short_error(e: &anyhow::Error) -> String {
+    let mut msg = format!("{e:#}");
+    if msg.len() > 180 {
+        let mut cut = 180;
+        while !msg.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        msg.truncate(cut);
+        msg.push('…');
+    }
+    msg
+}
+
+impl Inner {
+    fn find(&self, id: u64) -> Option<Arc<Item>> {
+        self.items.read().iter().find(|i| i.id == id).cloned()
+    }
+
+    pub(crate) fn push_event(&self, e: Event) {
+        if matches!(e, Event::AddRequest { .. }) {
+            if let Some(f) = self.attention.get() {
+                f();
+            }
+        }
+        self.events.lock().push(e);
+        self.repaint();
+    }
+
+    pub(crate) fn repaint(&self) {
+        if let Some(c) = self.ctx.get() {
+            c.request_repaint();
+        }
+    }
+
+    pub(crate) fn set_integration(&self, s: IntegrationState) {
+        *self.integration.lock() = s;
+        self.repaint();
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty.store(true, Relaxed);
+    }
+
+    fn start(self: &Arc<Self>, id: u64) {
+        let Some(item) = self.find(id) else { return };
+        let mut task = item.task.lock();
+        if task.is_some() {
+            return;
+        }
+        {
+            let mut rec = item.rec.lock();
+            if rec.status == Status::Completed {
+                return;
+            }
+            rec.status = Status::Connecting;
+        }
+        item.user_paused.store(false, Relaxed);
+        let token = CancellationToken::new();
+        *task = Some(token.clone());
+        item.running.store(true, Relaxed);
+        item.touch();
+        drop(task);
+        self.rt.spawn(run_download(self.clone(), item, token));
+        self.mark_dirty();
+        self.repaint();
+    }
+
+    fn pause(&self, id: u64) {
+        if let Some(item) = self.find(id) {
+            item.user_paused.store(true, Relaxed);
+            if let Some(t) = item.task.lock().as_ref() {
+                t.cancel();
+            }
+        }
+    }
+
+    fn start_queue(self: &Arc<Self>, id: u64) {
+        if let Some(q) = self.queues.write().iter_mut().find(|q| q.id == id) {
+            q.active = true;
+        }
+        for item in self.items.read().iter() {
+            if item.rec.lock().queue_id == Some(id) {
+                item.user_paused.store(false, Relaxed);
+            }
+        }
+        self.tick_queues();
+        self.repaint();
+    }
+
+    fn stop_queue(&self, id: u64) {
+        if let Some(q) = self.queues.write().iter_mut().find(|q| q.id == id) {
+            q.active = false;
+        }
+        for item in self.items.read().iter() {
+            if item.rec.lock().queue_id == Some(id) {
+                if let Some(t) = item.task.lock().as_ref() {
+                    t.cancel();
+                }
+            }
+        }
+        self.repaint();
+    }
+
+    fn tick_queues(self: &Arc<Self>) {
+        let active: Vec<(u64, usize, String)> = self
+            .queues
+            .read()
+            .iter()
+            .filter(|q| q.active)
+            .map(|q| (q.id, q.max_concurrent.max(1), q.display_name().to_string()))
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        let items = self.items.read().clone();
+        for (qid, max, name) in active {
+            let mut members: Vec<&Arc<Item>> = items
+                .iter()
+                .filter(|i| i.rec.lock().queue_id == Some(qid))
+                .collect();
+            members.sort_by_key(|i| (i.rec.lock().added_at, i.id));
+            let running = members.iter().filter(|i| i.is_running()).count();
+            let candidates: Vec<u64> = members
+                .iter()
+                .filter(|i| {
+                    !i.is_running() && !i.user_paused() && i.rec.lock().status == Status::Stopped
+                })
+                .map(|i| i.id)
+                .collect();
+            if running == 0 && candidates.is_empty() {
+                if let Some(q) = self.queues.write().iter_mut().find(|q| q.id == qid) {
+                    q.active = false;
+                }
+                self.push_event(Event::QueueFinished(name));
+                continue;
+            }
+            for id in candidates.into_iter().take(max.saturating_sub(running)) {
+                self.start(id);
+            }
+        }
+    }
+
+    fn tick_stats(&self, dt: f64) {
+        for item in self.items.read().iter() {
+            // Finished and paused downloads have nothing to measure (their speed was zeroed on stop).
+            if !item.is_running() {
+                continue;
+            }
+            self.progress_dirty.store(true, Relaxed);
+            let total = item.counter.load(Relaxed);
+            let running = true;
+            let mut st = item.stats.lock();
+            let delta = total.saturating_sub(st.last_total);
+            st.last_total = total;
+            if running {
+                let inst = delta as f64 / dt.max(0.05);
+                st.speed = if st.samples == 0 {
+                    inst
+                } else {
+                    st.speed * 0.55 + inst * 0.45
+                };
+                let s = st.speed as f32;
+                st.history.push_back(s);
+                while st.history.len() > HISTORY_LEN {
+                    st.history.pop_front();
+                }
+                st.samples += 1;
+                st.last_sample = Some(Instant::now());
+            } else {
+                st.speed = 0.0;
+            }
+        }
+    }
+
+    fn tick_schedule(self: &Arc<Self>) {
+        use chrono::{Datelike, Local, Timelike};
+        let now = Local::now();
+        let key = now.timestamp() / 60;
+        let day = now.weekday().num_days_from_monday() as usize;
+        let hm = (now.hour() as u8, now.minute() as u8);
+        let mut to_start = Vec::new();
+        let mut to_stop = Vec::new();
+        for q in self.queues.write().iter_mut() {
+            let s = &q.schedule;
+            if !s.enabled || !s.days[day] {
+                continue;
+            }
+            if hm == (s.start_h, s.start_m) && q.last_start_key != Some(key) {
+                q.last_start_key = Some(key);
+                to_start.push((q.id, q.display_name().to_string()));
+            }
+            if s.stop_enabled && hm == (s.stop_h, s.stop_m) && q.last_stop_key != Some(key) {
+                q.last_stop_key = Some(key);
+                to_stop.push((q.id, q.display_name().to_string()));
+            }
+        }
+        for (id, name) in to_stop {
+            self.stop_queue(id);
+            self.push_event(Event::SchedulerStopped(name));
+        }
+        for (id, name) in to_start {
+            self.push_event(Event::SchedulerStarted(name));
+            self.start_queue(id);
+        }
+    }
+
+    fn save(&self) {
+        let persist = Persist {
+            next_id: self.next_id.load(Relaxed),
+            downloads: self.items.read().iter().map(|i| i.rec.lock().clone()).collect(),
+            queues: self.queues.read().clone(),
+            settings: self.settings.read().clone(),
+        };
+        if let Some(dir) = self.data_file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&persist) {
+            crate::perf::note(&format!("save: {:.2} MB", bytes.len() as f64 / 1_048_576.0));
+            let tmp = self.data_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.data_file);
+            }
+        }
+    }
+}
+
+async fn tick_loop(inner: Arc<Inner>) {
+    let mut iv = tokio::time::interval(Duration::from_millis(500));
+    let mut last = Instant::now();
+    let mut n: u64 = 0;
+    loop {
+        iv.tick().await;
+        let now = Instant::now();
+        crate::perf::time("engine.tick_stats", || inner.tick_stats(now.duration_since(last).as_secs_f64()));
+        last = now;
+        crate::perf::time("engine.tick_queues", || inner.tick_queues());
+        n += 1;
+        if n % 4 == 0 {
+            inner.tick_schedule();
+            // Structural changes are saved within 2 s; bare progress every 15 s, so a crash
+            // loses little without rewriting the whole history twice a second.
+            let structural = inner.dirty.swap(false, Relaxed);
+            let progress = n % 30 == 0 && inner.progress_dirty.load(Relaxed);
+            if structural || progress {
+                inner.progress_dirty.store(false, Relaxed);
+                let i = inner.clone();
+                let _ = tokio::task::spawn_blocking(move || crate::perf::time("engine.save", || i.save())).await;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Networking
+// ---------------------------------------------------------------------------
+
+/// Probes with the browser's headers. Some servers reject a browser user-agent or referer
+/// coming from a non-browser client, so on failure it retries with only the cookie and
+/// returns the header set that worked.
+pub async fn probe_adaptive(client: &reqwest::Client, url: &str, headers: &Headers) -> Result<(ProbeInfo, Headers)> {
+    match probe(client, url, headers).await {
+        Ok(info) => Ok((info, headers.clone())),
+        Err(e) => {
+            let reduced: Headers = headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                .cloned()
+                .collect();
+            if reduced.len() == headers.len() {
+                return Err(e);
+            }
+            match probe(client, url, &reduced).await {
+                Ok(info) => Ok((info, reduced)),
+                Err(_) => Err(e),
+            }
+        }
+    }
+}
+
+pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers) -> Result<ProbeInfo> {
+    let resp = with_headers(client.get(url), headers)
+        .header(RANGE, "bytes=0-0")
+        .send()
+        .await
+        .context("connection failed")?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("server responded {status}");
+    }
+    let headers = resp.headers();
+    let cd_name = headers
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(util::parse_content_disposition);
+    let url_name = util::filename_from_url(resp.url().as_str());
+    let (size, resumable) = if status == StatusCode::PARTIAL_CONTENT {
+        let total = headers
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|t| t.trim().parse::<u64>().ok());
+        (total, total.is_some())
+    } else {
+        (resp.content_length(), false)
+    };
+    Ok(ProbeInfo {
+        size,
+        resumable,
+        file_name: cd_name.or(url_name).map(|n| util::sanitize_filename(&n)),
+    })
+}
+
+fn build_segments(size: Option<u64>, resumable: bool, conns: u64) -> Vec<Segment> {
+    match size {
+        Some(sz) if resumable && sz > 0 => {
+            let n = conns.min((sz / MIN_PART).max(1)).max(1);
+            let part = sz / n;
+            (0..n)
+                .map(|i| Segment {
+                    start: i * part,
+                    end: if i == n - 1 { sz } else { (i + 1) * part },
+                    downloaded: 0,
+                })
+                .collect()
+        }
+        Some(sz) => vec![Segment { start: 0, end: sz, downloaded: 0 }],
+        None => vec![Segment { start: 0, end: OPEN_END, downloaded: 0 }],
+    }
+}
+
+/// Splits the segment with the most bytes left in half, giving the back half to a new connection.
+fn split_largest(item: &Item) -> Option<usize> {
+    let mut r = item.rec.lock();
+    if !r.resumable || r.total_size.is_none() {
+        return None;
+    }
+    let (idx, rem) = r
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_done() && !s.is_open())
+        .map(|(i, s)| (i, s.remaining()))
+        .max_by_key(|x| x.1)?;
+    if rem < MIN_SPLIT {
+        return None;
+    }
+    let seg = &mut r.segments[idx];
+    let mid = seg.pos() + rem / 2;
+    let old_end = seg.end;
+    seg.end = mid;
+    r.segments.push(Segment { start: mid, end: old_end, downloaded: 0 });
+    Some(r.segments.len() - 1)
+}
+
+async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationToken) {
+    let result = download(&inner, &item, &token).await;
+    let name = item.rec.lock().file_name.clone();
+    let event = {
+        let mut rec = item.rec.lock();
+        match result {
+            Ok(()) => {
+                rec.status = Status::Completed;
+                rec.completed_at = Some(util::now_unix());
+                // Session cookies are only needed while downloading; don't keep them on disk.
+                rec.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+                // The part map only matters for resuming; finished downloads keep just their size.
+                rec.segments.clear();
+                Some(Event::Completed { name })
+            }
+            Err(_) if token.is_cancelled() => {
+                rec.status = Status::Stopped;
+                None
+            }
+            Err(e) => {
+                let msg = short_error(&e);
+                rec.status = Status::Failed(msg.clone());
+                Some(Event::Failed { name, error: msg })
+            }
+        }
+    };
+    {
+        let mut task = item.task.lock();
+        *task = None;
+        item.running.store(false, Relaxed);
+    }
+    item.touch();
+    item.stats.lock().speed = 0.0;
+    inner.mark_dirty();
+    match event {
+        Some(e) => inner.push_event(e),
+        None => inner.repaint(),
+    }
+    inner.tick_queues();
+}
+
+async fn download(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToken) -> Result<()> {
+    let (url, path, has_segments, resumable, conns, headers) = {
+        let r = item.rec.lock();
+        (
+            r.url.clone(),
+            r.path(),
+            !r.segments.is_empty(),
+            r.resumable,
+            r.connections.max(1) as usize,
+            r.headers.clone(),
+        )
+    };
+
+    let max_retries = inner.settings.read().max_retries;
+    if !has_segments || !resumable || !path.exists() {
+        let mut attempt = 0u32;
+        let (info, working_headers) = loop {
+            let res = tokio::select! {
+                r = probe_adaptive(&inner.client, &url, &headers) => r,
+                _ = token.cancelled() => bail!("cancelled"),
+            };
+            match res {
+                Ok(found) => break found,
+                Err(e) => {
+                    attempt += 1;
+                    if attempt > max_retries {
+                        return Err(e);
+                    }
+                    let delay = Duration::from_millis(400 * (1u64 << attempt.min(5)));
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = token.cancelled() => bail!("cancelled"),
+                    }
+                }
+            }
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create folder {}", parent.display()))?;
+        }
+        let file = std::fs::File::create(&path)
+            .with_context(|| format!("cannot create {}", path.display()))?;
+        if let Some(size) = info.size {
+            file.set_len(size).context("cannot allocate file")?;
+        }
+        let mut r = item.rec.lock();
+        r.headers = working_headers;
+        r.total_size = info.size;
+        r.resumable = info.resumable;
+        r.segments = build_segments(info.size, info.resumable, conns as u64);
+    }
+
+    item.rec.lock().status = Status::Downloading;
+    item.touch();
+    inner.mark_dirty();
+    inner.repaint();
+
+    let job = token.child_token();
+    let mut sched = Scheduler {
+        inner: inner.clone(),
+        item: item.clone(),
+        job: job.clone(),
+        max_retries,
+        set: JoinSet::new(),
+        active: std::collections::HashSet::new(),
+        limit: conns,
+    };
+    sched.refill(Duration::ZERO);
+
+    let mut first_error = None;
+    let mut throttle_streak = 0u32;
+    while let Some(joined) = sched.set.join_next().await {
+        let (idx, res) = match joined {
+            Ok(v) => v,
+            Err(e) => {
+                first_error.get_or_insert_with(|| anyhow!("worker crashed: {e}"));
+                job.cancel();
+                continue;
+            }
+        };
+        sched.active.remove(&idx);
+        match res {
+            Ok(Exit::Done) => throttle_streak = 0,
+            Ok(Exit::Throttled) => {
+                if sched.active.is_empty() {
+                    // Even a single connection is refused: back off, and eventually give up.
+                    throttle_streak += 1;
+                    sched.limit = 1;
+                    if throttle_streak > max_retries.max(3) {
+                        first_error.get_or_insert_with(|| anyhow!("server keeps refusing connections (rate limited)"));
+                        job.cancel();
+                        continue;
+                    }
+                } else {
+                    // Too many connections for this server: keep only the ones that work.
+                    // The throttled part is picked up again when one of them frees up.
+                    sched.limit = sched.active.len();
+                }
+            }
+            Err(e) => {
+                if first_error.is_none() && !job.is_cancelled() {
+                    first_error = Some(e);
+                }
+                job.cancel();
+                continue;
+            }
+        }
+        if first_error.is_none() && !job.is_cancelled() {
+            let delay = if sched.active.is_empty() && throttle_streak > 0 {
+                Duration::from_millis(500 * (1u64 << throttle_streak.min(5)))
+            } else {
+                Duration::ZERO
+            };
+            sched.refill(delay);
+        }
+    }
+
+    if token.is_cancelled() {
+        bail!("cancelled");
+    }
+    if let Some(e) = first_error {
+        return Err(e);
+    }
+    let mut r = item.rec.lock();
+    if !r.segments.iter().all(|s| s.is_done()) {
+        bail!("download incomplete");
+    }
+    if r.total_size.is_none() {
+        r.total_size = Some(r.downloaded());
+    }
+    Ok(())
+}
+
+/// A server answered 429 Too Many Requests or 503 Service Unavailable.
+#[derive(Debug)]
+struct Throttled(StatusCode);
+
+impl std::fmt::Display for Throttled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "server responded {} (rate limited)", self.0)
+    }
+}
+
+impl std::error::Error for Throttled {}
+
+enum Exit {
+    /// The part is complete.
+    Done,
+    /// The server refused this connection; the part is left for another one.
+    Throttled,
+}
+
+/// Hands unfinished parts to connections, up to `limit` at a time.
+struct Scheduler {
+    inner: Arc<Inner>,
+    item: Arc<Item>,
+    job: CancellationToken,
+    max_retries: u32,
+    set: JoinSet<(usize, Result<Exit>)>,
+    active: std::collections::HashSet<usize>,
+    limit: usize,
+}
+
+impl Scheduler {
+    fn launch(&mut self, idx: usize, delay: Duration) {
+        self.active.insert(idx);
+        let (inner, item, job, retries) = (self.inner.clone(), self.item.clone(), self.job.clone(), self.max_retries);
+        self.set.spawn(async move { (idx, worker(inner, item, idx, job, retries, delay).await) });
+    }
+
+    /// Starts connections until the limit is reached: first for parts nobody is working on,
+    /// then by splitting the largest remaining part.
+    fn refill(&mut self, delay: Duration) {
+        while self.active.len() < self.limit {
+            let orphan = self
+                .item
+                .rec
+                .lock()
+                .segments
+                .iter()
+                .enumerate()
+                .find(|(i, s)| !s.is_done() && !self.active.contains(i))
+                .map(|(i, _)| i);
+            match orphan.or_else(|| split_largest(&self.item)) {
+                Some(idx) => self.launch(idx, delay),
+                None => break,
+            }
+        }
+    }
+}
+
+async fn worker(
+    inner: Arc<Inner>,
+    item: Arc<Item>,
+    idx: usize,
+    token: CancellationToken,
+    max_retries: u32,
+    start_delay: Duration,
+) -> Result<Exit> {
+    if !start_delay.is_zero() {
+        tokio::select! {
+            _ = tokio::time::sleep(start_delay) => {}
+            _ = token.cancelled() => bail!("cancelled"),
+        }
+    }
+    let mut attempt = 0u32;
+    loop {
+        if token.is_cancelled() {
+            bail!("cancelled");
+        }
+        let before = item.rec.lock().segments[idx].downloaded;
+        match fetch_segment(&inner, &item, idx, &token).await {
+            Ok(()) => return Ok(Exit::Done),
+            Err(e) => {
+                if token.is_cancelled() {
+                    bail!("cancelled");
+                }
+                if e.is::<Throttled>() {
+                    return Ok(Exit::Throttled);
+                }
+                let (resumable, after) = {
+                    let r = item.rec.lock();
+                    (r.resumable, r.segments[idx].downloaded)
+                };
+                if after > before {
+                    attempt = 0; // made progress: the connection is flaky, not dead
+                }
+                attempt += 1;
+                if !resumable || attempt > max_retries {
+                    return Err(e);
+                }
+                let delay = Duration::from_millis(400 * (1u64 << attempt.min(5)));
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = token.cancelled() => bail!("cancelled"),
+                }
+            }
+        }
+    }
+}
+
+async fn fetch_segment(
+    inner: &Inner,
+    item: &Item,
+    idx: usize,
+    token: &CancellationToken,
+) -> Result<()> {
+    let (url, path, resumable, pos, end, headers) = {
+        let r = item.rec.lock();
+        let s = &r.segments[idx];
+        (r.url.clone(), r.path(), r.resumable, s.pos(), s.end, r.headers.clone())
+    };
+    if end != OPEN_END && pos >= end {
+        return Ok(());
+    }
+
+    let mut req = with_headers(inner.client.get(&url), &headers);
+    if resumable {
+        let range = if end == OPEN_END {
+            format!("bytes={pos}-")
+        } else {
+            format!("bytes={}-{}", pos, end - 1)
+        };
+        req = req.header(RANGE, range);
+    }
+    let resp = tokio::select! {
+        r = req.send() => r.context("connection failed")?,
+        _ = token.cancelled() => bail!("cancelled"),
+    };
+    let status = resp.status();
+    if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
+        return Err(Throttled(status).into());
+    }
+    if !status.is_success() {
+        bail!("server responded {status}");
+    }
+    if resumable && pos > 0 && status != StatusCode::PARTIAL_CONTENT {
+        bail!("server ignored the range request");
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let mut stream = resp.bytes_stream();
+    loop {
+        let next = tokio::select! {
+            c = stream.next() => c,
+            _ = token.cancelled() => bail!("cancelled"),
+        };
+        let Some(chunk) = next else { break };
+        let chunk = chunk.context("connection lost")?;
+        let n = chunk.len();
+        if n == 0 {
+            continue;
+        }
+        item.limiter.acquire(n).await;
+        inner.global.acquire(n).await;
+
+        // The segment end can shrink at any time when another connection steals half of it.
+        let (wpos, take) = {
+            let r = item.rec.lock();
+            let s = &r.segments[idx];
+            let p = s.pos();
+            let take = if s.is_open() {
+                n
+            } else {
+                (s.end.saturating_sub(p) as usize).min(n)
+            };
+            (p, take)
+        };
+        if take > 0 {
+            util::write_all_at(&file, &chunk[..take], wpos).context("disk write failed")?;
+            item.rec.lock().segments[idx].downloaded += take as u64;
+            item.counter.fetch_add(take as u64, Relaxed);
+        }
+        if take < n || item.rec.lock().segments[idx].is_done() {
+            return Ok(());
+        }
+    }
+
+    let mut r = item.rec.lock();
+    let s = &mut r.segments[idx];
+    if s.is_open() {
+        s.end = s.pos();
+        return Ok(());
+    }
+    if s.pos() < s.end {
+        bail!("connection closed early");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
