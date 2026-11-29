@@ -49,6 +49,25 @@ pub enum Kind {
     Ghost,
 }
 
+static KEYBOARD_NAV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the user is navigating with the keyboard (Tab, arrows) rather than the mouse. Focus
+/// outlines only show then, like :focus-visible on the web.
+pub fn keyboard_nav() -> bool {
+    KEYBOARD_NAV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_keyboard_nav(on: bool) {
+    KEYBOARD_NAV.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Accent outline around a keyboard-focused control.
+pub fn focus_ring(painter: &Painter, rect: Rect, radius: f32, pal: &Palette) {
+    if keyboard_nav() {
+        painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(2.0f32, pal.accent), StrokeKind::Outside);
+    }
+}
+
 pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool) -> Response {
     let font = FontId::proportional(13.5);
     let width = ui
@@ -91,6 +110,9 @@ pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool)
         );
     }
     painter.rect_filled(r, 8.0, fade(lerp_color(base, hov, hover), alpha));
+    if resp.has_focus() {
+        focus_ring(painter, r, 8.0, pal);
+    }
     if let Some(s) = stroke {
         painter.rect_stroke(
             r,
@@ -120,6 +142,9 @@ pub fn toggle(ui: &mut Ui, pal: &Palette, on: &mut bool) -> Response {
     let painter = ui.painter();
     let off = lerp_color(pal.track, pal.text_faint, 0.45);
     painter.rect_filled(rect, 6.0, lerp_color(off, pal.accent, t));
+    if resp.has_focus() {
+        focus_ring(&painter, rect, 6.0, pal);
+    }
     let x = mix(rect.left() + 11.0, rect.right() - 11.0, anim::ease_in_out(t));
     let c = pos2(x, rect.center().y);
     let r = 8.0 + hover * 0.8;
@@ -155,6 +180,9 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected:
     for (i, opt) in options.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + i as f32 * seg_w, rect.top()), vec2(seg_w, h));
         let resp = ui.interact(r, id.with(i), Sense::click());
+        if resp.has_focus() {
+            focus_ring(ui.painter(), r.shrink(2.0), 7.0, pal);
+        }
         if resp.clicked() && *selected != i {
             *selected = i;
             changed = true;
@@ -184,6 +212,9 @@ pub fn chip(ui: &mut Ui, pal: &Palette, id: Id, text: &str, selected: bool) -> R
     let painter = ui.painter();
     let fill = lerp_color(lerp_color(pal.surface2, pal.row_hover, h), pal.accent, s);
     painter.rect_filled(rect, 7.0, fill);
+    if resp.has_focus() {
+        focus_ring(&painter, rect, 7.0, pal);
+    }
     painter.rect_stroke(
         rect,
         7.0,
@@ -238,7 +269,7 @@ pub fn paint_progress(
     painter.rect_filled(rect, rad, fade(track, alpha));
     match frac {
         Some(f) => {
-            let f = anim::smooth(ctx, id, f.clamp(0.0, 1.0), 5.0);
+            let f = anim::smooth_live(ctx, id, f.clamp(0.0, 1.0), 5.0);
             if f <= 0.0005 {
                 return;
             }
@@ -301,7 +332,7 @@ pub fn paint_segments(
         let x1 = to_x(s.end);
         let len = s.end.saturating_sub(s.start).max(1);
         let target = (s.downloaded as f64 / len as f64).min(1.0) as f32;
-        let f = anim::smooth(ctx, id.with(s.start), target, 6.0);
+        let f = anim::smooth_live(ctx, id.with(s.start), target, 6.0);
         let col = if i % 2 == 0 {
             pal.accent
         } else {
@@ -344,7 +375,7 @@ pub fn paint_graph(
         painter.hline(plot.x_range(), y, Stroke::new(1.0f32, fade(pal.border, 0.7)));
     }
     let peak = history.iter().copied().fold(0.0f32, f32::max).max(16.0 * 1024.0);
-    let max = anim::smooth(ctx, id.with("max"), peak * 1.2, 4.0);
+    let max = anim::smooth_live(ctx, id.with("max"), peak * 1.2, 4.0);
 
     if history.len() >= 2 {
         let dx = plot.width() / (HISTORY_LEN as f32 - 2.0);
@@ -464,16 +495,25 @@ pub fn icon_disc(painter: &Painter, center: Pos2, radius: f32, icon: &str, color
 // Brand
 // ---------------------------------------------------------------------------
 
-fn brand_gradient(x: f32, y: f32) -> Color32 {
-    use super::theme::{BRAND_A, BRAND_B, BRAND_MID};
+/// Position (0..1) of a logo-space point along the brand gradient's axis.
+fn brand_t(x: f32, y: f32) -> f32 {
     // Same axis as the SVG: (64,24) -> (448,488) in 512-unit logo space.
     let (dx, dy) = (384.0, 464.0);
-    let t = (((x - 64.0) * dx + (y - 24.0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (((x - 64.0) * dx + (y - 24.0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0)
+}
+
+/// The brand gradient (violet -> blue -> cyan) at position `t` (0..1).
+fn brand_palette(t: f32) -> Color32 {
+    use super::theme::{BRAND_A, BRAND_B, BRAND_MID};
     if t < 0.55 {
         lerp_color(BRAND_A, BRAND_MID, t / 0.55)
     } else {
         lerp_color(BRAND_MID, BRAND_B, (t - 0.55) / 0.45)
     }
+}
+
+fn brand_gradient(x: f32, y: f32) -> Color32 {
+    brand_palette(brand_t(x, y))
 }
 
 fn rounded_rect_points(r: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
@@ -494,9 +534,43 @@ fn rounded_rect_points(r: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
     pts
 }
 
+/// "Cycle Rush" (the logo easter egg): the brand colours flow slowly along the logo's own
+/// violet -> blue -> cyan gradient, so every colour shown is from the brand palette.
+#[derive(Clone, Copy, Debug)]
+pub struct RushTint {
+    /// How far the colours have flowed along the gradient (1.0 = one full pass).
+    pub phase: f32,
+    /// How strongly the flow applies (fades in and out), 0..1.
+    pub amount: f32,
+}
+
+impl RushTint {
+    /// The colour at gradient position `t`, flowed by `phase` and blended in by `amount`.
+    /// The flow goes back and forth (violet -> cyan -> violet) instead of wrapping around, so
+    /// it never jumps from one end of the palette to the other.
+    fn color_at(&self, t: f32) -> Color32 {
+        let base = brand_palette(t);
+        if self.amount <= 0.001 {
+            return base;
+        }
+        let x = (t + self.phase).rem_euclid(2.0);
+        let flowed = brand_palette(if x > 1.0 { 2.0 - x } else { x });
+        lerp_color(base, flowed, self.amount)
+    }
+}
+
 /// The ByteRush logo drawn as vectors (matches assets/icon.svg). With `activity` > 0
 /// the speed streaks stream downward and the arrow bobs, so the logo shows a download is running.
 pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
+    paint_logo_tinted(painter, rect, time, activity, None);
+}
+
+/// `paint_logo` with an optional Cycle Rush tint.
+pub fn paint_logo_tinted(painter: &Painter, rect: Rect, time: f64, activity: f32, tint: Option<RushTint>) {
+    let gradient = |x: f32, y: f32| match tint {
+        Some(t) => t.color_at(brand_t(x, y)),
+        None => brand_gradient(x, y),
+    };
     let s = rect.width() / 512.0;
     let to_screen = |x: f32, y: f32| rect.min + vec2(x * s, y * s);
     let to_logo = |p: Pos2| ((p.x - rect.min.x) / s, (p.y - rect.min.y) / s);
@@ -505,7 +579,8 @@ pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
     let body = r(16.0, 16.0, 480.0, 480.0);
     let radius = 116.0 * s;
     // Anti-aliased base, then the gradient and glossy highlight as meshes slightly inset.
-    painter.rect_filled(body, radius, super::theme::BRAND_MID);
+    let base = tint.map_or(super::theme::BRAND_MID, |t| t.color_at(0.55));
+    painter.rect_filled(body, radius, base);
     let pts = rounded_rect_points(body.shrink(0.5), (radius - 0.5).max(0.0), 10);
     let center = body.center();
     let (cx, cy) = to_logo(center);
@@ -515,11 +590,11 @@ pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
         let rel = ((y - 16.0) / 480.0).clamp(0.0, 1.0);
         Color32::from_white_alpha((0.24 * (1.0 - rel / 0.5).max(0.0) * 255.0) as u8)
     };
-    grad.colored_vertex(center, brand_gradient(cx, cy));
+    grad.colored_vertex(center, gradient(cx, cy));
     shine.colored_vertex(center, shine_at(cy));
     for p in &pts {
         let (x, y) = to_logo(*p);
-        grad.colored_vertex(*p, brand_gradient(x, y));
+        grad.colored_vertex(*p, gradient(x, y));
         shine.colored_vertex(*p, shine_at(y));
     }
     let n = pts.len() as u32;
@@ -558,9 +633,9 @@ pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
     painter.rect_filled(r(140.0, 420.0, 232.0, 28.0), 14.0 * s, white);
 }
 
-/// "ByteRush" wordmark: "Byte" in the text colour, "Rush" in the brand gradient.
-pub fn paint_wordmark(painter: &Painter, left_top: Pos2, size: f32, text_color: Color32) -> Rect {
-    use super::theme::{BRAND_B, BRAND_MID};
+/// "ByteRush" wordmark: "Byte" in the text colour, "Rush" in the brand gradient (blue to
+/// cyan). With a Cycle Rush tint, the gradient flows through the letters.
+pub fn paint_wordmark_tinted(painter: &Painter, left_top: Pos2, size: f32, text_color: Color32, tint: Option<RushTint>) -> Rect {
     let font = FontId::proportional(size);
     let byte = painter.layout_no_wrap("Byte".into(), font.clone(), text_color);
     let mut x = left_top.x + byte.size().x;
@@ -568,7 +643,12 @@ pub fn paint_wordmark(painter: &Painter, left_top: Pos2, size: f32, text_color: 
     painter.galley(left_top, byte, text_color);
     let letters = ['R', 'u', 's', 'h'];
     for (i, ch) in letters.iter().enumerate() {
-        let col = lerp_color(BRAND_MID, BRAND_B, i as f32 / (letters.len() - 1) as f32);
+        // "Rush" spans the blue-to-cyan part of the brand gradient.
+        let t = 0.55 + 0.45 * i as f32 / (letters.len() - 1) as f32;
+        let col = match tint {
+            Some(tint) => tint.color_at(t),
+            None => brand_palette(t),
+        };
         let g = painter.layout_no_wrap(ch.to_string(), font.clone(), col);
         let w = g.size().x;
         painter.galley(pos2(x, left_top.y), g, col);
@@ -596,6 +676,9 @@ pub enum Icon {
     Maximize,
     Restore,
     Close,
+    OpenFile,
+    Folder,
+    Remove,
 }
 
 /// Draws `icon` centred on `c` inside a `size`-pixel box.
@@ -658,6 +741,22 @@ pub fn paint_icon(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32) {
         Icon::Minimize => {
             p.line_segment([pt(-0.5, 0.0), pt(0.5, 0.0)], thin);
         }
+        Icon::OpenFile => {
+            // A box with an arrow leaving its top-right corner.
+            p.add(Shape::line(vec![pt(0.05, -0.7), pt(-0.7, -0.7), pt(-0.7, 0.7), pt(0.7, 0.7), pt(0.7, -0.05)], line));
+            p.line_segment([pt(-0.1, 0.1), pt(0.72, -0.72)], line);
+            p.add(Shape::line(vec![pt(0.2, -0.74), pt(0.74, -0.74), pt(0.74, -0.2)], line));
+        }
+        Icon::Folder => {
+            p.add(Shape::closed_line(
+                vec![pt(-0.8, -0.6), pt(-0.22, -0.6), pt(-0.05, -0.38), pt(0.8, -0.38), pt(0.8, 0.65), pt(-0.8, 0.65)],
+                line,
+            ));
+        }
+        Icon::Remove => {
+            p.line_segment([pt(-0.5, -0.5), pt(0.5, 0.5)], line);
+            p.line_segment([pt(0.5, -0.5), pt(-0.5, 0.5)], line);
+        }
         Icon::Maximize => {
             p.rect_stroke(Rect::from_min_max(pt(-0.5, -0.5), pt(0.5, 0.5)), 1.0, thin, StrokeKind::Middle);
         }
@@ -689,6 +788,9 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, en
     }
     let col = lerp_color(lerp_color(pal.text_dim, pal.text, hover), pal.accent, onf);
     paint_icon(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)));
+    if resp.has_focus() {
+        focus_ring(painter, rect.shrink(1.0), 9.0, pal);
+    }
     let resp = resp.on_hover_text(tip);
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)

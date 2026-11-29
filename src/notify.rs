@@ -48,14 +48,28 @@ mod imp {
     /// Shows a toast. Clicking it brings the ByteRush window back. Runs on its own thread so
     /// the UI never waits on the notification system.
     pub fn show(title: String, body: String) {
+        show_with(title, body, None);
+    }
+
+    /// Like `show`, with "Open" and "Show in folder" buttons for a finished file.
+    pub fn show_with(title: String, body: String, file: Option<super::FileButtons>) {
         std::thread::spawn(move || {
             use tauri_winrt_notification::{Sound, Toast};
-            let shown = Toast::new(APP_ID)
-                .title(&title)
-                .text1(&body)
-                .sound(Some(Sound::Default))
-                .on_activated(|_| {
-                    crate::win32::show();
+            let mut toast = Toast::new(APP_ID).title(&title).text1(&body).sound(Some(Sound::Default));
+            let path = file.as_ref().map(|f| f.path.clone());
+            if let Some(f) = &file {
+                toast = toast.add_button(&f.open, "open").add_button(&f.folder, "folder");
+            }
+            let shown = toast
+                .on_activated(move |action| {
+                    match (action.as_deref(), &path) {
+                        (Some("open"), Some(p)) => {
+                            let _ = open::that(p);
+                        }
+                        (Some("folder"), Some(p)) => crate::util::reveal_in_folder(p),
+                        // The notification itself: bring the window back.
+                        _ => crate::win32::show(),
+                    }
                     Ok(())
                 })
                 .show();
@@ -71,6 +85,14 @@ mod imp {
 mod imp {
     pub fn init() {}
     pub fn show(_title: String, _body: String) {}
+    pub fn show_with(_title: String, _body: String, _file: Option<super::FileButtons>) {}
 }
 
 pub use imp::*;
+
+/// A finished file's notification buttons: its path and the button labels.
+pub struct FileButtons {
+    pub path: std::path::PathBuf,
+    pub open: String,
+    pub folder: String,
+}

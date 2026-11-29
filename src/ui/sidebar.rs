@@ -128,6 +128,9 @@ impl App {
         if hover > 0.01 && !selected {
             painter.rect_filled(rect, 8.0, fade(pal.row_hover, hover * 1.6 * alpha));
         }
+        if resp.has_focus() {
+            super::widgets::focus_ring(&painter, rect.shrink(1.0), 8.0, pal);
+        }
         let nudge = hover * 2.0 + s * 2.0;
         painter.text(
             pos2(rect.left() + 18.0 + nudge, rect.center().y),
@@ -189,6 +192,9 @@ fn section(ui: &mut Ui, pal: &Palette, title: &str, action_tip: Option<&str>) ->
     let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
     let painter = ui.painter();
     painter.rect_filled(br, 6.0, fade(pal.row_hover, h * 1.6));
+    if resp.has_focus() {
+        super::widgets::focus_ring(painter, br, 6.0, pal);
+    }
     paint_icon(painter, br.center(), 12.0, Icon::Gear, lerp_color(pal.text_faint, pal.accent, h));
     resp.on_hover_text(tip).clicked()
 }

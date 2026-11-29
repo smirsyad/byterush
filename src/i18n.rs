@@ -142,6 +142,16 @@ pub fn install_fonts(ctx: &egui::Context, lang: Language) {
     use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
     let mut fonts = FontDefinitions::default();
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    // Windows' own UI font first, so the app looks native: Segoe UI Variable (Windows 11),
+    // else Segoe UI (Windows 10). egui's bundled fonts stay as fallbacks (symbols, emoji).
+    let ui_font = [("SegUIVar.ttf", 0.0f32), ("segoeui.ttf", 0.0)].iter().find_map(|(file, offset)| {
+        std::fs::read(std::path::Path::new(&dir).join("Fonts").join(file)).ok().map(|bytes| (bytes, *offset))
+    });
+    if let Some((bytes, offset)) = ui_font {
+        let tweak = FontTweak { y_offset_factor: offset, ..Default::default() };
+        fonts.font_data.insert("segoe".into(), std::sync::Arc::new(FontData::from_owned(bytes).tweak(tweak)));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
+    }
     // (file, downward nudge as a fraction of the font size). Each font's vertical metrics
     // differ from egui's Latin font, so each gets its own offset to share the same line.
     let chinese: &[(&str, f32)] = &[("msyh.ttc", -0.06), ("Deng.ttf", -0.06), ("simsun.ttc", 0.12)];

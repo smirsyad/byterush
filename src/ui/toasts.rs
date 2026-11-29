@@ -1,7 +1,7 @@
-use super::anim::{self, fade};
+use super::anim::{self, fade, lerp_color};
 use super::theme::Palette;
 use super::widgets::paint_text;
-use egui::{pos2, vec2, Align2, Context, FontId, Id, LayerId, Order, Rect, Stroke, StrokeKind};
+use egui::{pos2, vec2, Align2, Area, Context, CursorIcon, FontId, Id, LayerId, Order, Rect, Sense, Stroke, StrokeKind};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum ToastKind {
@@ -10,28 +10,50 @@ pub enum ToastKind {
     Error,
 }
 
+/// What a toast button does; the app picks these up with `take_triggered`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ToastAction {
+    /// Put back the downloads of an undo batch.
+    Undo(u64),
+    OpenFile(u64),
+    OpenFolder(u64),
+}
+
 struct Toast {
     id: u64,
     text: String,
     kind: ToastKind,
     born: f64,
+    life: f64,
     dismissed: Option<f64>,
+    actions: Vec<(String, ToastAction)>,
 }
 
 #[derive(Default)]
 pub struct Toasts {
     list: Vec<Toast>,
     next: u64,
+    triggered: Vec<ToastAction>,
 }
 
 const LIFE: f64 = 4.5;
+/// Toasts with buttons stay longer, so there is time to use them.
+const ACTION_LIFE: f64 = 7.0;
 const W: f32 = 350.0;
 const H: f32 = 58.0;
+/// Height with a row of buttons under the text.
+const H_ACTIONS: f32 = 92.0;
 
 impl Toasts {
     pub fn push(&mut self, text: impl Into<String>, kind: ToastKind, now: f64) {
+        self.push_with(text, kind, now, Vec::new());
+    }
+
+    /// A toast with buttons (shown right-aligned under the text).
+    pub fn push_with(&mut self, text: impl Into<String>, kind: ToastKind, now: f64, actions: Vec<(String, ToastAction)>) {
         self.next += 1;
-        self.list.push(Toast { id: self.next, text: text.into(), kind, born: now, dismissed: None });
+        let life = if actions.is_empty() { LIFE } else { ACTION_LIFE };
+        self.list.push(Toast { id: self.next, text: text.into(), kind, born: now, life, dismissed: None, actions });
         let live = self.list.iter().filter(|t| t.dismissed.is_none()).count();
         if live > 4 {
             if let Some(t) = self.list.iter_mut().find(|t| t.dismissed.is_none()) {
@@ -40,9 +62,15 @@ impl Toasts {
         }
     }
 
+    /// Buttons clicked since the last call.
+    pub fn take_triggered(&mut self) -> Vec<ToastAction> {
+        std::mem::take(&mut self.triggered)
+    }
+
     pub fn show(&mut self, ctx: &Context, pal: &Palette, now: f64) {
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1) as f64;
         for t in &mut self.list {
-            if t.dismissed.is_none() && now - t.born > LIFE {
+            if t.dismissed.is_none() && now - t.born > t.life {
                 t.dismissed = Some(now);
             }
         }
@@ -55,19 +83,59 @@ impl Toasts {
 
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("toasts")));
         let screen = ctx.screen_rect();
-        let (clicked, pointer) = ctx.input(|i| (i.pointer.primary_clicked(), i.pointer.interact_pos()));
         let mut y = screen.bottom() - 44.0;
 
         for t in self.list.iter_mut().rev() {
+            let h = if t.actions.is_empty() { H } else { H_ACTIONS };
             let inn = anim::ease_out_back(anim::progress(now, t.born, 0.5));
             let out = t.dismissed.map_or(0.0, |d| anim::ease_in_out(anim::progress(now, d, 0.35)));
-            let target = y - H;
-            y -= (H + 10.0) * (1.0 - out);
+            let target = y - h;
+            y -= (h + 10.0) * (1.0 - out);
             // Toasts restack smoothly when one above or below leaves.
             let sy = anim::smooth(ctx, Id::new(("toast_y", t.id)), target, 14.0);
             let x = screen.right() - 16.0 - W + (1.0 - inn) * (W + 40.0) + out * (W + 40.0);
             let alpha = anim::progress(now, t.born, 0.2) * (1.0 - out);
-            let rect = Rect::from_min_size(pos2(x, sy), vec2(W, H));
+            let rect = Rect::from_min_size(pos2(x, sy), vec2(W, h));
+
+            // An interactive area under the painted toast, so clicks don't reach the list below.
+            let live = t.dismissed.is_none();
+            let mut body_clicked = false;
+            let mut hovered = false;
+            let mut button_rects = Vec::new();
+            if live {
+                let mut bx = rect.right() - 14.0;
+                for (label, _) in t.actions.iter().rev() {
+                    let w = painter.layout_no_wrap(label.clone(), FontId::proportional(12.5), pal.text).size().x + 24.0;
+                    button_rects.push(Rect::from_min_size(pos2(bx - w, rect.bottom() - 40.0), vec2(w, 28.0)));
+                    bx -= w + 8.0;
+                }
+                button_rects.reverse();
+                let area = Area::new(Id::new(("toast_area", t.id))).order(Order::Tooltip).fixed_pos(rect.min).interactable(true);
+                area.show(ctx, |ui| {
+                    ui.set_min_size(rect.size());
+                    let body = ui.interact(rect, Id::new(("toast_body", t.id)), Sense::click());
+                    hovered = body.hovered();
+                    for (i, br) in button_rects.iter().enumerate() {
+                        let b = ui.interact(*br, Id::new(("toast_btn", t.id, i)), Sense::click());
+                        hovered |= b.hovered();
+                        if b.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if b.clicked() {
+                            self.triggered.push(t.actions[i].1);
+                            t.dismissed = Some(now);
+                        }
+                    }
+                    body_clicked = body.clicked();
+                });
+                if body_clicked && t.dismissed.is_none() {
+                    t.dismissed = Some(now);
+                }
+                // Hovering pauses the countdown, so a toast doesn't vanish under the pointer.
+                if hovered && t.dismissed.is_none() {
+                    t.born = (t.born + dt).min(now);
+                }
+            }
 
             let col = match t.kind {
                 ToastKind::Info => pal.accent,
@@ -82,18 +150,24 @@ impl Toasts {
             painter.rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), 14.0, fade(pal.shadow, 0.5 * alpha));
             painter.rect_filled(rect, 12.0, fade(pal.surface, alpha));
             painter.rect_stroke(rect, 12.0, Stroke::new(1.0f32, fade(pal.border, alpha)), StrokeKind::Inside);
-            let ic = pos2(rect.left() + 28.0, rect.center().y);
+            let text_y = rect.top() + H / 2.0;
+            let ic = pos2(rect.left() + 28.0, text_y);
             super::widgets::dot(&painter, ic, 15.0, fade(col, 0.18 * alpha));
             painter.text(ic, Align2::CENTER_CENTER, icon, FontId::proportional(14.0), fade(col, alpha));
-            paint_text(&painter, pos2(rect.left() + 54.0, rect.center().y), Align2::LEFT_CENTER, &t.text, 13.0, fade(pal.text, alpha), W - 70.0);
+            paint_text(&painter, pos2(rect.left() + 54.0, text_y), Align2::LEFT_CENTER, &t.text, 13.0, fade(pal.text, alpha), W - 70.0);
+
+            for (i, (label, _)) in t.actions.iter().enumerate() {
+                let Some(br) = button_rects.get(i) else { continue };
+                let hover = anim::bool_anim(ctx, Id::new(("toast_btn_h", t.id, i)), ctx.pointer_hover_pos().is_some_and(|p| br.contains(p)), 18.0);
+                let fill = lerp_color(pal.surface2, lerp_color(pal.surface2, col, 0.25), hover);
+                painter.rect_filled(*br, 8.0, fade(fill, alpha));
+                painter.text(br.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), fade(lerp_color(pal.text_dim, pal.text, hover), alpha));
+            }
 
             if t.dismissed.is_none() {
-                let life = (1.0 - (now - t.born) / LIFE).clamp(0.0, 1.0) as f32;
+                let life = (1.0 - (now - t.born) / t.life).clamp(0.0, 1.0) as f32;
                 let bar = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 5.0), vec2((W - 28.0) * life, 2.0));
                 painter.rect_filled(bar, 1.0, fade(col, 0.6 * alpha));
-                if clicked && pointer.is_some_and(|p| rect.contains(p)) {
-                    t.dismissed = Some(now);
-                }
             }
         }
     }

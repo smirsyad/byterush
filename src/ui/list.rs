@@ -1,12 +1,13 @@
 use super::anim::{self, fade, lerp_color};
 use super::app::{status_color, Action, App, Filter, RowCache, RowData, SortKey};
 use super::theme::{self, Palette};
-use super::widgets::{self, paint_text, Kind};
+use super::widgets::{self, paint_text, Icon, Kind};
 use crate::i18n::{tr, trf};
 use crate::model::Status;
 use crate::util;
 use egui::{
-    pos2, vec2, Align2, FontId, Id, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui,
+    pos2, vec2, Align2, CursorIcon, FontId, Id, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape, Stroke,
+    StrokeKind, Ui,
 };
 
 const ROW_H: f32 = 52.0;
@@ -72,9 +73,15 @@ impl App {
                     cache.visible.iter().map(|&i| ROW_H * (1.0 - self.removal_t(cache.rows[i].id, now))).collect()
                 });
                 let total = heights.as_ref().map_or(n as f32 * ROW_H, |h| h.iter().sum()) + 12.0;
-                let (area, bg) = ui.allocate_exact_size(vec2(width, total), Sense::click());
+                let (area, bg) = ui.allocate_exact_size(vec2(width, total), Sense::CLICK);
                 if bg.clicked() {
                     self.selected.clear();
+                }
+                if let Some(target) = self.scroll_to.take() {
+                    if let Some(k) = cache.visible_ids.iter().position(|id| *id == target) {
+                        let row = Rect::from_min_size(area.min + vec2(0.0, k as f32 * ROW_H), vec2(width, ROW_H));
+                        ui.scroll_to_rect(row, None);
+                    }
                 }
                 let clip = ui.clip_rect();
                 // Rows up to one screen beyond the viewport keep animating; further ones snap.
@@ -154,7 +161,7 @@ impl App {
     fn row(&mut self, ui: &mut Ui, pal: &Palette, row: &RowData, rect: Rect, cols: &[Col], now: f64, visible_ids: &[u64]) {
         let ctx = ui.ctx().clone();
         let id = Id::new(("row", row.id));
-        let resp = ui.interact(rect, id, Sense::click());
+        let resp = ui.interact(rect, id, Sense::CLICK);
         let seen = self.seen.get(&row.id).copied().unwrap_or(0.0);
         let appear = anim::ease_out_cubic(anim::progress(now, seen, 0.5));
         if appear < 1.0 {
@@ -163,7 +170,10 @@ impl App {
         let rem = self.removal_t(row.id, now);
         let alpha = appear * (1.0 - rem);
         let selected = self.selected.contains(&row.id);
-        let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered(), 18.0);
+        let hovered = ui.rect_contains_pointer(rect);
+        let hover = anim::bool_anim(&ctx, id.with("h"), hovered, 18.0);
+        // Hover actions (drawn after the columns) cover the status column, which fades out.
+        let act = anim::bool_anim(&ctx, id.with("act"), hovered && rem == 0.0 && appear >= 1.0, 20.0);
         let sel = anim::bool_anim(&ctx, id.with("s"), selected, 14.0);
 
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -175,6 +185,10 @@ impl App {
         if sel > 0.01 {
             let bar = Rect::from_center_size(pos2(r.left() + 2.5, r.center().y), vec2(3.0, (r.height() - 18.0) * sel));
             painter.rect_filled(bar, 2.0, fade(pal.accent, alpha * sel));
+        }
+        // The keyboard cursor's row gets a focus outline while navigating by keyboard.
+        if widgets::keyboard_nav() && self.cursor == Some(row.id) {
+            painter.rect_stroke(r, 10.0, Stroke::new(2.0f32, fade(pal.accent, alpha)), StrokeKind::Inside);
         }
 
         let cy = r.center().y;
@@ -206,7 +220,9 @@ impl App {
                         Some(t) => {
                             paint_text(&painter, at(c, -8.0), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
                             if row.rec.status != Status::Completed && dl > 0 {
-                                paint_text(&painter, at(c, 10.0), Align2::LEFT_CENTER, &trf("list.done", &[("size", &util::format_size(dl))]), 11.0, faint, c.w - 8.0);
+                                // Eases between engine updates instead of jumping every half second.
+                                let shown = anim::smooth_live(&ctx, id.with("dl"), dl as f32, 5.0).max(0.0) as u64;
+                                paint_text(&painter, at(c, 10.0), Align2::LEFT_CENTER, &trf("list.done", &[("size", &util::format_size(shown))]), 11.0, faint, c.w - 8.0);
                             }
                         }
                         None if dl > 0 => {
@@ -224,13 +240,13 @@ impl App {
                     widgets::paint_progress(&painter, &ctx, id.with("p"), bar, row.progress(), scol, pal.track, row.running, now, alpha);
                     let pct = row
                         .progress()
-                        .map(|p| format!("{:.0}%", p * 100.0))
+                        .map(|p| format!("{:.0}%", anim::smooth_live(&ctx, id.with("pct"), p * 100.0, 5.0).floor()))
                         .unwrap_or_else(|| "—".into());
                     paint_text(&painter, pos2(x(c) + c.w - 14.0, cy), Align2::RIGHT_CENTER, &pct, 12.5, dim, 50.0);
                 }
                 "col.speed" => {
                     let (s, col) = if row.running && row.speed > 0.0 {
-                        (util::format_speed(row.speed), text)
+                        (util::format_speed(anim::smooth_live(&ctx, id.with("spd"), row.speed as f32, 4.0) as f64), text)
                     } else {
                         ("—".to_string(), faint)
                     };
@@ -244,7 +260,7 @@ impl App {
                     let scol = anim::smooth_color(&ctx, id.with("sc"), status_color(pal, row), 8.0);
                     let pulse = (row.rec.status == Status::Downloading && anim::enabled())
                         .then(|| ((now * 0.9 + row.id as f64 * 0.13) % 1.0) as f32);
-                    widgets::paint_badge(&painter, pos2(x(c) + 4.0, cy), row.status_text(), scol, alpha, pulse);
+                    widgets::paint_badge(&painter, pos2(x(c) + 4.0, cy), row.status_text(), scol, alpha * (1.0 - act), pulse);
                 }
                 "col.added" => {
                     let s = chrono::DateTime::from_timestamp(row.rec.added_at, 0)
@@ -253,6 +269,46 @@ impl App {
                     paint_text(&painter, at(c, 0.0), Align2::LEFT_CENTER, &s, 12.5, dim, c.w - 8.0);
                 }
                 _ => {}
+            }
+        }
+
+        // Quick actions on hover: pause/resume (or open), show in folder, remove from list.
+        if act > 0.01 {
+            let mut buttons: Vec<(Icon, &str, Action)> = Vec::new();
+            if row.rec.status == Status::Completed {
+                buttons.push((Icon::OpenFile, tr("menu.open"), Action::OpenFile(row.id)));
+            } else if row.running {
+                buttons.push((Icon::Pause, tr("menu.pause"), Action::Pause(vec![row.id])));
+            } else {
+                let tip = tr(if row.is_failed() { "menu.retry" } else { "menu.resume" });
+                buttons.push((Icon::Play, tip, Action::Start(vec![row.id])));
+            }
+            buttons.push((Icon::Folder, tr("menu.folder"), Action::OpenFolder(row.id)));
+            buttons.push((Icon::Remove, tr("menu.remove"), Action::Remove(vec![row.id])));
+            let (size, gap) = (30.0, 2.0);
+            let inner = buttons.len() as f32 * size + (buttons.len() - 1) as f32 * gap;
+            let right = r.right() - 10.0;
+            let pill = Rect::from_min_max(pos2(right - inner - 5.0, cy - size / 2.0 - 4.0), pos2(right + 5.0, cy + size / 2.0 + 4.0))
+                .translate(vec2((1.0 - act) * 10.0, 0.0));
+            let a = act * alpha;
+            painter.rect_filled(pill.translate(vec2(0.0, 2.0)), 11.0, fade(pal.shadow, 0.3 * a));
+            painter.rect_filled(pill, 11.0, fade(pal.surface2, a));
+            painter.rect_stroke(pill, 11.0, Stroke::new(1.0f32, fade(pal.border, a)), StrokeKind::Inside);
+            for (k, (icon, tip, action)) in buttons.into_iter().enumerate() {
+                let br = Rect::from_min_size(pos2(pill.left() + 5.0 + k as f32 * (size + gap), cy - size / 2.0), vec2(size, size));
+                let bid = id.with(("quick", k));
+                let b = ui.interact(br, bid, Sense::CLICK);
+                let bh = anim::bool_anim(&ctx, bid.with("h"), b.hovered(), 20.0);
+                if bh > 0.01 {
+                    painter.rect_filled(br, 8.0, fade(pal.accent_soft, bh * a));
+                }
+                widgets::paint_icon(&painter, br.center(), 15.0, icon, fade(lerp_color(pal.text_dim, pal.text, bh), a));
+                if act > 0.5 {
+                    let b = b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+                    if b.clicked() {
+                        self.actions.push(action);
+                    }
+                }
             }
         }
 
@@ -288,6 +344,7 @@ impl App {
                     }
                     let (lo, hi) = (ia.min(ib), ia.max(ib));
                     self.selected.extend(visible[lo..=hi].iter().copied());
+                    self.cursor = Some(id);
                     return;
                 }
             }
@@ -300,6 +357,7 @@ impl App {
             self.selected = [id].into_iter().collect();
         }
         self.anchor = Some(id);
+        self.cursor = Some(id);
     }
 
     fn row_menu(&mut self, ui: &mut Ui, row: &RowData) {
@@ -348,8 +406,12 @@ impl App {
             ui.close_menu();
         }
         ui.separator();
+        if ui.button(format!("✖  {}", tr("menu.remove"))).clicked() {
+            self.actions.push(Action::Remove(ids.clone()));
+            ui.close_menu();
+        }
         if ui.button(format!("🗑  {}", tr("menu.delete"))).clicked() {
-            self.actions.push(Action::AskDelete(ids));
+            self.actions.push(Action::AskDelete(ids, true));
             ui.close_menu();
         }
     }
@@ -388,9 +450,11 @@ impl App {
         if clicked {
             self.actions.push(Action::OpenAdd);
         }
-        if anim_on {
+        if anim_on && anim::awake() {
             // 30 fps is plenty for this gentle loop and keeps an empty, idle app cheap.
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            // (anim::request_after compensates egui's shortening; a plain 33 ms request ran
+            // at about 60 fps.)
+            anim::request_after(&ctx, 1.0 / 30.0);
         }
         let _: Pos2 = c;
     }

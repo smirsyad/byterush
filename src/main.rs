@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod dropzone;
 mod engine;
 mod i18n;
 mod integration;
@@ -47,7 +48,10 @@ fn main() -> eframe::Result<()> {
         .with_app_id("byterush")
         .with_inner_size([1220.0, 760.0])
         .with_min_inner_size([900.0, 560.0])
-        .with_decorations(!engine.settings().compact_titlebar);
+        .with_decorations(!engine.settings().compact_titlebar)
+        // ByteRush registers its own drop target (dropzone.rs): winit's only accepts files,
+        // not links dragged from a browser.
+        .with_drag_and_drop(false);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }

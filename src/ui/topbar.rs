@@ -26,7 +26,7 @@ impl App {
         // In compact mode the empty parts of the bar move the window. Registered first, so
         // every widget placed afterwards takes priority over it.
         if compact {
-            let drag = ui.interact(bar, Id::new("titlebar_drag"), Sense::click_and_drag());
+            let drag = ui.interact(bar, Id::new("titlebar_drag"), Sense::CLICK | Sense::DRAG);
             if drag.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
@@ -45,11 +45,21 @@ impl App {
             let active = cache.any_running;
             let act = anim::bool_anim(&ctx, Id::new("brand_act"), active, 4.0);
             let logo = Rect::from_center_size(pos2(brand.left() + 30.0, brand.center().y), vec2(28.0, 28.0));
-            widgets::paint_logo(p, logo, now, act);
-            let wm = widgets::paint_wordmark(p, pos2(logo.right() + 10.0, brand.center().y - 11.0), 16.5, pal.text);
-            let _ = wm;
-            // No repaint request here: while downloading, the frame pacing in `update` keeps the
-            // logo animating; forcing repaints made every frame run at the display refresh rate.
+            let tint = self.rush_tint(now);
+            widgets::paint_logo_tinted(p, logo, now, act, tint);
+            let wm = widgets::paint_wordmark_tinted(p, pos2(logo.right() + 10.0, brand.center().y - 11.0), 16.5, pal.text, tint);
+            // Easter egg: clicking the logo or wordmark starts a "Cycle Rush". Click-only, so
+            // dragging the window by this area still works.
+            let hit = Rect::from_min_max(logo.min - vec2(4.0, 4.0), pos2(wm.right() + 4.0, logo.max.y + 4.0));
+            if ui.interact(hit, Id::new("brand_rush"), Sense::CLICK).clicked() {
+                self.start_rush(now);
+            }
+            if tint.is_some() {
+                ctx.request_repaint();
+            }
+            // Otherwise no repaint request here: while downloading, the frame pacing in `update`
+            // keeps the logo animating; forcing repaints made every frame run at the display
+            // refresh rate.
         }
 
         let toolbar = Rect::from_min_max(pos2(brand.right() + 1.0, bar.top()), bar.max);
@@ -102,7 +112,7 @@ impl App {
             self.actions.push(Action::Pause(ids.clone()));
         }
         if icon_button(ui, pal, Id::new("tb_delete"), Icon::Trash, tr("tb.delete_tip"), !ids.is_empty(), false).clicked() {
-            self.actions.push(Action::AskDelete(ids.clone()));
+            self.actions.push(Action::Remove(ids.clone()));
         }
         let end = ui.cursor().left() - 4.0;
         let group = Rect::from_min_max(pos2(start - 3.0, ui.max_rect().center().y - 20.0), pos2(end + 3.0, ui.max_rect().center().y + 20.0));
@@ -179,10 +189,40 @@ impl App {
                 painter.rect_filled(r.shrink(1.0), 5.0, fade(pal.row_hover, has * 2.0));
             }
             paint_icon(painter, c, 14.0 * (0.6 + 0.4 * has), Icon::Close, fade(pal.text_dim, has));
+            if resp.has_focus() {
+                widgets::focus_ring(painter, r.shrink(1.0), 5.0, pal);
+            }
             if resp.clicked() {
                 self.search.clear();
             }
         }
+    }
+
+    /// Starts a Cycle Rush, or extends a running one (up to 8 s from now).
+    fn start_rush(&mut self, now: f64) {
+        self.rush = Some(match self.rush {
+            Some((start, end)) if now < end => (start, (end + 2.0).min(now + 8.0)),
+            _ => (now, now + 4.0),
+        });
+    }
+
+    /// The current Cycle Rush tint, if one is running: a slow flow of the brand colours.
+    fn rush_tint(&mut self, now: f64) -> Option<widgets::RushTint> {
+        let (start, end) = self.rush?;
+        if now >= end {
+            self.rush = None;
+            return None;
+        }
+        if !anim::enabled() {
+            // Reduce motion: a still shift to the other end of the palette, no flowing.
+            return Some(widgets::RushTint { phase: 0.5, amount: 1.0 });
+        }
+        let t = (now - start) as f32;
+        let left = (end - now) as f32;
+        let fade = ((t / 0.6).min(1.0) * (left / 1.0).min(1.0)).clamp(0.0, 1.0);
+        let amount = fade * fade * (3.0 - 2.0 * fade);
+        // About a third of a pass per second: violet -> cyan takes ~3 s.
+        Some(widgets::RushTint { phase: t * 0.32, amount })
     }
 
     fn window_controls(&mut self, ui: &mut Ui, pal: &Palette, maximized: bool) {
@@ -222,6 +262,9 @@ impl App {
             let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
             let center = egui::pos2(snap(rect.center().x), snap(rect.center().y));
             paint_icon(painter, center, 20.0, icon, col);
+            if resp.has_focus() {
+                widgets::focus_ring(painter, rect.shrink(4.0), 4.0, pal);
+            }
             if resp.on_hover_text(tip).clicked() {
                 match key {
                     "close" => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -284,7 +327,7 @@ impl App {
     pub(crate) fn status_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache, now: f64) {
         let ctx = ui.ctx().clone();
         let total_speed = cache.total_speed;
-        let shown = anim::smooth(&ctx, Id::new("total_speed"), total_speed as f32, 4.0);
+        let shown = anim::smooth_live(&ctx, Id::new("total_speed"), total_speed as f32, 4.0);
         let c = &cache.counts;
         let (active, waiting, done) = (c.active, c.waiting, c.done);
         let lit = anim::bool_anim(&ctx, Id::new("sb_lit"), active > 0, 8.0);
@@ -337,6 +380,9 @@ fn add_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
         painter.rect_filled(r.translate(vec2(0.0, 3.0)).expand(1.0), 12.0, fade(pal.accent, 0.3 * hover));
     }
     painter.rect_filled(r, 10.0, lerp_color(pal.accent, Color32::WHITE, 0.12 * hover));
+    if resp.has_focus() {
+        widgets::focus_ring(painter, r, 10.0, pal);
+    }
     // The plus turns a quarter on hover.
     let c = pos2(r.left() + 17.0, r.center().y);
     let angle = hover * std::f32::consts::FRAC_PI_2;

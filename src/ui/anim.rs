@@ -5,19 +5,44 @@ use egui::{Color32, Context, Id};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static SPEED: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f32
-/// Seconds between animation frames (set each frame from focus/minimized state).
-static FRAME_INTERVAL: AtomicU32 = AtomicU32::new(0x3C88_8889); // 1/60 f32
+/// Seconds between transition frames; 0 = every display refresh. Set each frame.
+static FRAME_INTERVAL: AtomicU32 = AtomicU32::new(0);
+/// Seconds between frames for live data (download progress, counters). Set each frame.
+static LIVE_INTERVAL: AtomicU32 = AtomicU32::new(0x3C88_8889); // 1/60 f32
 
-/// Caps how often running animations redraw: about 60 fps focused, less in the background.
+/// Pacing for transitions (hover, dialogs, panels, toasts): 0.0 runs them at the display's
+/// refresh rate (vsync paces the frames), infinity stops them (window asleep).
 pub fn set_frame_interval(seconds: f32) {
     FRAME_INTERVAL.store(seconds.to_bits(), Ordering::Relaxed);
 }
 
-/// Asks for the next animation frame, respecting the pacing cap and sleep state.
+/// Pacing for live values that change for as long as downloads run. Capped (60 fps focused)
+/// so a long download doesn't keep the GPU and CPU busy at 120+ fps.
+pub fn set_live_interval(seconds: f32) {
+    LIVE_INTERVAL.store(seconds.to_bits(), Ordering::Relaxed);
+}
+
+/// Asks for the next transition frame, respecting the pacing and sleep state.
 pub fn request_frame(ctx: &Context) {
-    let s = f32::from_bits(FRAME_INTERVAL.load(Ordering::Relaxed));
-    // Infinite means the window is asleep (minimized or in the tray): schedule nothing.
-    if s.is_finite() {
+    request_at(ctx, f32::from_bits(FRAME_INTERVAL.load(Ordering::Relaxed)));
+}
+
+/// False while the window sleeps (minimized or in the tray).
+pub fn awake() -> bool {
+    f32::from_bits(LIVE_INTERVAL.load(Ordering::Relaxed)).is_finite()
+}
+
+/// Asks for the next frame of a live value.
+pub fn request_live_frame(ctx: &Context) {
+    request_at(ctx, f32::from_bits(LIVE_INTERVAL.load(Ordering::Relaxed)));
+}
+
+fn request_at(ctx: &Context, s: f32) {
+    if s <= 0.0 {
+        // Next display refresh: the swap chain's vsync paces it at 60/120/144 Hz.
+        ctx.request_repaint();
+    } else if s.is_finite() {
+        // Infinite means the window is asleep (minimized or in the tray): schedule nothing.
         request_after(ctx, s);
     }
 }
@@ -43,11 +68,30 @@ pub fn enabled() -> bool {
 }
 
 /// Frame-rate independent exponential approach towards `target`.
-/// `rate` is roughly "1 / time constant" in seconds. Keeps repainting until settled.
+/// `rate` is roughly "1 / time constant" in seconds. Keeps repainting until settled, at the
+/// display's refresh rate (see `set_frame_interval`).
 pub fn smooth(ctx: &Context, id: Id, target: f32, rate: f32) -> f32 {
+    let (value, moving) = approach(ctx, id, target, rate);
+    if moving {
+        request_frame(ctx);
+    }
+    value
+}
+
+/// `smooth` for live data such as download progress and speeds: same easing, but its frames
+/// are capped (see `set_live_interval`) because the value keeps changing while downloading.
+pub fn smooth_live(ctx: &Context, id: Id, target: f32, rate: f32) -> f32 {
+    let (value, moving) = approach(ctx, id, target, rate);
+    if moving {
+        request_live_frame(ctx);
+    }
+    value
+}
+
+fn approach(ctx: &Context, id: Id, target: f32, rate: f32) -> (f32, bool) {
     let sp = speed();
     let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 1.0 / 20.0);
-    let (value, moving) = ctx.data_mut(|d| {
+    ctx.data_mut(|d| {
         let v: &mut f32 = d.get_temp_mut_or_insert_with(id, || target);
         if sp <= 0.01 || !v.is_finite() {
             *v = target;
@@ -62,11 +106,7 @@ pub fn smooth(ctx: &Context, id: Id, target: f32, rate: f32) -> f32 {
         } else {
             (*v, true)
         }
-    });
-    if moving {
-        request_frame(ctx);
-    }
-    value
+    })
 }
 
 pub fn bool_anim(ctx: &Context, id: Id, on: bool, rate: f32) -> f32 {

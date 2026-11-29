@@ -4,12 +4,12 @@ use super::dialogs::{
 };
 use super::tray::Tray;
 use super::theme::{self, Palette};
-use super::toasts::{ToastKind, Toasts};
+use super::toasts::{ToastAction, ToastKind, Toasts};
 use crate::engine::{AddOptions, Engine, Event};
 use crate::i18n::{self, tr, trf, Language};
 use crate::model::*;
 use crate::util;
-use egui::{vec2, Color32, Context, Frame, Key, Margin, ViewportCommand};
+use egui::{pos2, vec2, Color32, Context, Frame, Id, Key, LayerId, Margin, Order, Rect, Stroke, StrokeKind, ViewportCommand};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const SIDEBAR_W: f32 = 228.0;
@@ -40,7 +40,10 @@ pub(crate) enum Action {
     Start(Vec<u64>),
     Pause(Vec<u64>),
     Restart(Vec<u64>),
-    AskDelete(Vec<u64>),
+    /// Remove from the list right away (files kept), with Undo on a toast.
+    Remove(Vec<u64>),
+    /// The confirmation dialog, for deleting the files too (true pre-ticks that).
+    AskDelete(Vec<u64>, bool),
     ConfirmDelete(Vec<u64>, bool),
     OpenFile(u64),
     OpenFolder(u64),
@@ -64,9 +67,16 @@ pub struct App {
     pub(crate) sort: (SortKey, bool),
     pub(crate) selected: HashSet<u64>,
     pub(crate) anchor: Option<u64>,
+    /// Keyboard cursor in the list (arrow keys move it; Shift extends from `anchor`).
+    pub(crate) cursor: Option<u64>,
+    /// A row the list should scroll into view on the next frame.
+    pub(crate) scroll_to: Option<u64>,
     pub(crate) cache: RowCache,
     pub(crate) seen: HashMap<u64, f64>,
     pub(crate) removing: HashMap<u64, (f64, bool)>,
+    /// Removed downloads that Undo can still bring back: (batch id, records), newest last.
+    undo_batches: Vec<(u64, Vec<(DownloadRecord, bool)>)>,
+    next_undo: u64,
     pub(crate) actions: Vec<Action>,
     pub(crate) add_dialog: Option<AddDialog>,
     pub(crate) settings_dialog: Option<SettingsDialog>,
@@ -91,6 +101,8 @@ pub struct App {
     /// Windows 11 rounds the window and draws its border (compact mode sets the colour).
     pub(crate) dwm_round: bool,
     pub(crate) dwm_border: Option<Color32>,
+    /// Logo easter egg ("Cycle Rush"): (start, end) in egui time.
+    pub(crate) rush: Option<(f64, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
     repaint_causes: (HashMap<String, usize>, f64),
 }
@@ -99,6 +111,8 @@ impl App {
     /// `start_in_tray`: launched at sign-in with "Start minimized" on.
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, start_in_tray: bool) -> Self {
         engine.attach_ctx(cc.egui_ctx.clone());
+        // COM/OLE for the taskbar progress and drag and drop (winit's own drop support is off).
+        crate::win32::init_ole();
         setup_style(&cc.egui_ctx);
         let settings = engine.settings();
         // The window handle lets the app check "minimized" and hide/show itself for the tray.
@@ -111,10 +125,18 @@ impl App {
             }
         }
         crate::perf::note(&format!("window handle captured: {}", crate::win32::available()));
+        if let Some(h) = crate::win32::main_window() {
+            let ctx = cc.egui_ctx.clone();
+            let ok = crate::dropzone::register(h, move || ctx.request_repaint());
+            crate::perf::note(&format!("drop target registered: {ok}"));
+        }
         i18n::set_language(settings.language);
         let tray = Tray::create(engine.clone());
         // A link sent from the browser while the window is in the tray brings it back.
         engine.set_attention_handler(crate::win32::show);
+        // Tray tooltip with the download status, kept current even while in the tray.
+        crate::win32::on_tray_status(super::tray::apply_status);
+        engine.set_status_handler(super::tray::set_status);
         // Windows shutdown/sign-out and installers (Restart Manager) close the app without a
         // close request: save and exit the same way the tray's Quit does.
         {
@@ -142,9 +164,13 @@ impl App {
             sort: (SortKey::Added, false),
             selected: HashSet::new(),
             anchor: None,
+            cursor: None,
+            scroll_to: None,
             cache: RowCache::default(),
             seen: HashMap::new(),
             removing: HashMap::new(),
+            undo_batches: Vec::new(),
+            next_undo: 0,
             actions: Vec::new(),
             add_dialog: None,
             settings_dialog: None,
@@ -164,6 +190,7 @@ impl App {
             tray_start_pending,
             dwm_round,
             dwm_border: None,
+            rush: None,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -259,12 +286,30 @@ impl App {
         // One engine call per batch: removing a large selection one id at a time is quadratic.
         for delete_files in [false, true] {
             let ids: Vec<u64> = done.iter().filter(|(_, d)| *d == delete_files).map(|(id, _)| *id).collect();
-            if !ids.is_empty() {
-                for id in &ids {
-                    self.removing.remove(id);
-                }
-                self.engine.remove(&ids, delete_files);
+            if ids.is_empty() {
+                continue;
             }
+            for id in &ids {
+                self.removing.remove(id);
+            }
+            if delete_files {
+                self.engine.remove(&ids, true);
+                continue;
+            }
+            // Files are kept, so the removal can be undone from the toast.
+            let records = self.engine.remove_for_undo(&ids);
+            let text = match records.as_slice() {
+                [(rec, _)] => trf("toast.removed_one", &[("name", &rec.file_name)]),
+                _ => trf("toast.removed_n", &[("n", &records.len())]),
+            };
+            self.next_undo += 1;
+            let batch = self.next_undo;
+            self.undo_batches.push((batch, records));
+            // Only recent removals can be undone (each toast lives a few seconds).
+            if self.undo_batches.len() > 8 {
+                self.undo_batches.remove(0);
+            }
+            self.toasts.push_with(text, ToastKind::Info, now, vec![(tr("toast.undo").into(), ToastAction::Undo(batch))]);
         }
     }
 
@@ -298,12 +343,17 @@ impl App {
         let desktop = self.settings.desktop_notify && !in_front;
         for e in self.engine.drain_events() {
             match e {
-                Event::Completed { name } => {
+                Event::Completed { id, name, path } => {
                     if self.settings.notify {
-                        self.toasts.push(trf("toast.finished", &[("name", &name)]), ToastKind::Success, now);
+                        let actions = vec![
+                            (tr("toast.open").into(), ToastAction::OpenFile(id)),
+                            (tr("menu.folder").into(), ToastAction::OpenFolder(id)),
+                        ];
+                        self.toasts.push_with(trf("toast.finished", &[("name", &name)]), ToastKind::Success, now, actions);
                     }
                     if desktop {
-                        crate::notify::show(tr("notif.done").into(), name);
+                        let buttons = crate::notify::FileButtons { path, open: tr("toast.open").into(), folder: tr("menu.folder").into() };
+                        crate::notify::show_with(tr("notif.done").into(), name, Some(buttons));
                     }
                 }
                 Event::Failed { name, error } => {
@@ -404,9 +454,16 @@ impl App {
                 self.open_add(text, None, Headers::new());
             }
         }
+        // A control focused with Tab (button, toggle, tab) gets the keys; the list only takes
+        // them when nothing has keyboard focus.
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        self.list_keys(ctx, cache);
         let ids: Vec<u64> = self.selected.iter().copied().collect();
         if del && !ids.is_empty() {
-            self.actions.push(Action::AskDelete(ids.clone()));
+            let shift = ctx.input(|i| i.modifiers.shift);
+            self.actions.push(if shift { Action::AskDelete(ids.clone(), true) } else { Action::Remove(ids.clone()) });
         }
         if cmd_a {
             self.selected = cache.visible_ids.iter().copied().collect();
@@ -418,6 +475,85 @@ impl App {
             let running = ids.iter().any(|id| cache.row(*id).is_some_and(|r| r.running));
             self.actions
                 .push(if running { Action::Pause(ids) } else { Action::Start(ids) });
+        }
+    }
+
+    /// "Drop to download" overlay while links are dragged over the window.
+    fn drop_overlay(&mut self, ctx: &Context, pal: &theme::Palette, now: f64) {
+        let t = anim::bool_anim(ctx, Id::new("drop_overlay"), crate::dropzone::hovering(), 14.0);
+        if t <= 0.01 {
+            return;
+        }
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drop_overlay")));
+        let screen = ctx.screen_rect();
+        painter.rect_filled(screen, 0.0, anim::fade(pal.bg, 0.82 * t));
+        painter.rect_stroke(screen.shrink(12.0), 16.0, Stroke::new(2.0f32, anim::fade(pal.accent, t)), StrokeKind::Inside);
+        let c = screen.center();
+        let card = Rect::from_center_size(c, vec2(380.0, 176.0) * anim::mix(0.94, 1.0, t));
+        painter.rect_filled(card.translate(vec2(0.0, 6.0)), 18.0, anim::fade(pal.shadow, 0.5 * t));
+        painter.rect_filled(card, 16.0, anim::fade(pal.surface, t));
+        painter.rect_stroke(card, 16.0, Stroke::new(1.0f32, anim::fade(pal.border, t)), StrokeKind::Inside);
+        let logo = Rect::from_center_size(pos2(c.x, card.top() + 54.0), vec2(52.0, 52.0));
+        // The logo streams as if downloading while something hovers over the window.
+        super::widgets::paint_logo(&painter, logo, now, t);
+        super::widgets::paint_text(&painter, pos2(c.x, card.top() + 108.0), egui::Align2::CENTER_CENTER, tr("drop.title"), 18.0, anim::fade(pal.text, t), card.width() - 32.0);
+        super::widgets::paint_text(&painter, pos2(c.x, card.top() + 136.0), egui::Align2::CENTER_CENTER, tr("drop.sub"), 12.5, anim::fade(pal.text_dim, t), card.width() - 32.0);
+        anim::request_frame(ctx);
+    }
+
+    /// Keyboard navigation in the download list: arrows, Home/End, Page Up/Down (Shift extends
+    /// the selection), Enter opens a finished file or pauses/resumes, like a double-click.
+    fn list_keys(&mut self, ctx: &Context, cache: &RowCache) {
+        let (up, down, home, end, page_up, page_down, enter, shift) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::Home),
+                i.key_pressed(Key::End),
+                i.key_pressed(Key::PageUp),
+                i.key_pressed(Key::PageDown),
+                i.key_pressed(Key::Enter),
+                i.modifiers.shift,
+            )
+        });
+        let visible = &cache.visible_ids;
+        let n = visible.len();
+        if n > 0 && (up || down || home || end || page_up || page_down) {
+            const PAGE: usize = 10;
+            let next = match self.cursor.and_then(|c| visible.iter().position(|v| *v == c)) {
+                // The first key press lands on the first row (or the last, going up).
+                None => if up || end || page_up { n - 1 } else { 0 },
+                Some(k) if up => k.saturating_sub(1),
+                Some(k) if down => (k + 1).min(n - 1),
+                Some(_) if home => 0,
+                Some(_) if end => n - 1,
+                Some(k) if page_up => k.saturating_sub(PAGE),
+                Some(k) => (k + PAGE).min(n - 1),
+            };
+            let id = visible[next];
+            if shift {
+                let anchor = self.anchor.filter(|a| visible.contains(a)).unwrap_or(id);
+                let a = visible.iter().position(|v| *v == anchor).unwrap_or(next);
+                let (lo, hi) = (a.min(next), a.max(next));
+                self.selected = visible[lo..=hi].iter().copied().collect();
+                self.anchor = Some(anchor);
+            } else {
+                self.selected = [id].into_iter().collect();
+                self.anchor = Some(id);
+            }
+            self.cursor = Some(id);
+            self.scroll_to = Some(id);
+        }
+        if enter {
+            if let Some(row) = self.cursor.and_then(|c| cache.row(c)) {
+                self.actions.push(if row.rec.status == Status::Completed {
+                    Action::OpenFile(row.id)
+                } else if row.running {
+                    Action::Pause(vec![row.id])
+                } else {
+                    Action::Start(vec![row.id])
+                });
+            }
         }
     }
 
@@ -434,9 +570,17 @@ impl App {
                 }
                 Action::Pause(ids) => ids.into_iter().for_each(|id| self.engine.pause(id)),
                 Action::Restart(ids) => ids.into_iter().for_each(|id| self.engine.restart(id)),
-                Action::AskDelete(ids) => {
+                Action::Remove(ids) => {
+                    for id in ids {
+                        self.removing.entry(id).or_insert((now, false));
+                        self.selected.remove(&id);
+                    }
+                }
+                Action::AskDelete(ids, delete_files) => {
                     if !ids.is_empty() {
-                        self.delete_dialog = Some(DeleteDialog::new(ids));
+                        let mut d = DeleteDialog::new(ids);
+                        d.delete_files = delete_files;
+                        self.delete_dialog = Some(d);
                     }
                 }
                 Action::ConfirmDelete(ids, delete_files) => {
@@ -622,6 +766,15 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
+        let (kb, mouse) = ctx.input(|i| {
+            let keys = [Key::Tab, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End, Key::PageUp, Key::PageDown];
+            (keys.iter().any(|k| i.key_pressed(*k)), i.pointer.any_pressed())
+        });
+        if mouse {
+            super::widgets::set_keyboard_nav(false);
+        } else if kb {
+            super::widgets::set_keyboard_nav(true);
+        }
         self.settings = self.engine.settings();
         self.queues = self.engine.queues();
         anim::set_speed(if self.settings.reduce_motion { 0.0 } else { self.settings.anim_speed });
@@ -667,15 +820,36 @@ impl eframe::App for App {
             .show(ctx, |ui| crate::perf::time("ui.list", || self.list(ui, &pal, &cache)));
 
         self.dialogs(ctx, &pal, &cache);
+        if let Some(links) = crate::dropzone::take_dropped() {
+            if links.is_empty() {
+                self.toasts.push(tr("toast.drop_none"), ToastKind::Error, now);
+            } else {
+                self.open_add(links.join("\n"), None, Headers::new());
+            }
+        }
+        self.drop_overlay(ctx, &pal, now);
         self.toasts.show(ctx, &pal, now);
+        for action in self.toasts.take_triggered() {
+            match action {
+                ToastAction::Undo(batch) => {
+                    if let Some(pos) = self.undo_batches.iter().position(|(b, _)| *b == batch) {
+                        let (_, records) = self.undo_batches.remove(pos);
+                        self.engine.restore(records);
+                    }
+                }
+                ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
+                ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
+            }
+        }
         if compact {
             self.window_frame(ctx, &pal);
         }
         self.apply_actions(ctx, &cache, now);
 
-        // Frame pacing: 60 fps while something moves and the window is focused (even on 120+ Hz
-        // screens), 20 fps in the background, a 1 s heartbeat when nothing moves, and nothing at
-        // all while minimized or hidden in the tray. A sleeping window still wakes for engine
+        // Frame pacing. Focused: transitions (hover, dialogs, panels) at the display's refresh
+        // rate, live download data at 60 fps (it moves for as long as downloads run). In the
+        // background everything runs at 20 fps; with nothing moving, a 1 s heartbeat; while
+        // minimized or in the tray, nothing at all. A sleeping window still wakes for engine
         // events (they request their own repaint) and redraws as soon as it is restored.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // egui doesn't report "minimized" on Windows, so ask the OS.
@@ -685,10 +859,12 @@ impl eframe::App for App {
         if sleeping {
             // Running animations (anim::smooth) must not schedule frames either.
             anim::set_frame_interval(f32::INFINITY);
+            anim::set_live_interval(f32::INFINITY);
         } else {
-            let frame = if focused { 1.0 / 60.0 } else { 1.0 / 20.0 };
-            anim::set_frame_interval(frame);
-            anim::request_after(ctx, if animating { frame } else { 1.0 });
+            let live = if focused { 1.0 / 60.0 } else { 1.0 / 20.0 };
+            anim::set_frame_interval(if focused { 0.0 } else { live });
+            anim::set_live_interval(live);
+            anim::request_after(ctx, if animating { live } else { 1.0 });
         }
         self.cache = cache;
         if crate::perf::enabled() {

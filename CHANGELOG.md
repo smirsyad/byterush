@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.4 (2026-11-29)
+
+- The tray icon's tooltip shows the download status, for example "2 downloading · 45% · 3.2 MB/s", and keeps updating while ByteRush is in the tray. Screen readers read it on the icon.
+- Easter egg: click the ByteRush logo in the top-left corner.
+- Fixed: if another program (Task Manager, a window tool) restored ByteRush's window while it was in the tray, the window came back without its taskbar button and the close button stopped working.
+- Smoother on high-refresh screens: transitions (hover, dialogs, panels, notifications) now run at your display's refresh rate (120/144 Hz) instead of 60 fps. Download progress stays at 60 fps to keep CPU use low, and the empty-list animation uses half the frames it did.
+- The interface uses Windows' own font (Segoe UI Variable on Windows 11, Segoe UI on Windows 10).
+- Download progress on the taskbar button.
+- Removing downloads is instant, with **Undo** on the notification, instead of a confirmation dialog. Files are kept; **Delete with file…** (or Shift+Delete) still asks first.
+- Pause/resume (or open), show in folder and remove buttons appear when you hover a download.
+- Drag links from your browser, selected text with links, internet shortcuts (.url) or text files of links onto the window to download them.
+- "Download complete" notifications, in the app and in Windows, have **Open** and **Show in folder** buttons. Hovering an in-app notification pauses its countdown, and clicking one no longer clicks what is underneath.
+- Progress percentages, speeds and downloaded sizes ease to their new values instead of jumping.
+- Keyboard navigation: arrow keys, Home/End and Page Up/Down move through the list (Shift extends the selection), Enter opens or pauses/resumes, and controls reached with Tab show a focus outline.
+
 ## 0.1.3 (2026-11-29)
 
 - **About** page in Settings: version, links (website, problem reports, privacy policy), the MIT license, credits and the third-party licenses (`THIRD-PARTY-LICENSES.txt`, now shipped with the app).

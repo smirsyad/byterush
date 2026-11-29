@@ -27,7 +27,7 @@ const MIN_SPLIT: u64 = 2 * 1024 * 1024;
 const MIN_PART: u64 = 256 * 1024;
 
 pub enum Event {
-    Completed { name: String },
+    Completed { id: u64, name: String, path: std::path::PathBuf },
     Failed { name: String, error: String },
     AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers },
     QueueFinished(String),
@@ -213,6 +213,9 @@ pub struct Inner {
     /// Called when something needs the user (a link sent from the browser), even if the
     /// window is hidden in the tray and receiving no frames.
     attention: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Receives a summary of running downloads every tick while any run (tray tooltip).
+    status: OnceLock<Box<dyn Fn(TransferSummary) + Send + Sync>>,
+    status_active: AtomicBool,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -294,6 +297,8 @@ impl Engine {
             generation: AtomicU64::new(0),
             ctx: OnceLock::new(),
             attention: OnceLock::new(),
+            status: OnceLock::new(),
+            status_active: AtomicBool::new(false),
             data_file,
             integration: Mutex::new(IntegrationState::Disabled),
             integration_token: Mutex::new(None),
@@ -306,6 +311,12 @@ impl Engine {
 
     pub fn set_attention_handler(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.0.attention.set(Box::new(f));
+    }
+
+    /// Called from the engine's tick (every 500 ms, any thread) while downloads run, and once
+    /// more when the last one stops.
+    pub fn set_status_handler(&self, f: impl Fn(TransferSummary) + Send + Sync + 'static) {
+        let _ = self.0.status.set(Box::new(f));
     }
 
     pub fn start_background(&self) {
@@ -462,6 +473,53 @@ impl Engine {
             }
         }
         self.0.mark_dirty();
+    }
+
+    /// Removes downloads from the list (files are kept) and returns what `restore` needs to put
+    /// them back: each record, and whether it was running.
+    pub fn remove_for_undo(&self, ids: &[u64]) -> Vec<(DownloadRecord, bool)> {
+        let wanted: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        let snapshot: Vec<(DownloadRecord, bool)> = self
+            .0
+            .items
+            .read()
+            .iter()
+            .filter(|i| wanted.contains(&i.id))
+            .map(|i| {
+                let mut rec = i.rec.lock().clone();
+                // A running download comes back stopped; its recorded progress is never ahead of
+                // the bytes on disk, so resuming from it is safe.
+                if matches!(rec.status, Status::Connecting | Status::Downloading) {
+                    rec.status = Status::Stopped;
+                }
+                (rec, i.is_running())
+            })
+            .collect();
+        self.remove(ids, false);
+        snapshot
+    }
+
+    /// Puts back downloads removed with `remove_for_undo`, resuming those that were running.
+    pub fn restore(&self, records: Vec<(DownloadRecord, bool)>) {
+        let mut resume = Vec::new();
+        {
+            let mut items = self.0.items.write();
+            for (rec, was_running) in records {
+                if items.iter().any(|i| i.id == rec.id) {
+                    continue;
+                }
+                if was_running {
+                    resume.push(rec.id);
+                }
+                items.push(Item::new(rec));
+            }
+            items.sort_by_key(|i| i.id);
+        }
+        self.0.generation.fetch_add(1, Relaxed);
+        self.0.mark_dirty();
+        for id in resume {
+            self.start(id);
+        }
     }
 
     pub fn set_queue(&self, ids: &[u64], queue: Option<u64>) {
@@ -692,10 +750,20 @@ impl Inner {
     }
 
     fn tick_stats(&self, dt: f64) {
+        let mut sum = TransferSummary { sizes_known: true, ..Default::default() };
         for item in self.items.read().iter() {
             // Finished and paused downloads have nothing to measure (their speed was zeroed on stop).
             if !item.is_running() {
                 continue;
+            }
+            {
+                let rec = item.rec.lock();
+                sum.active += 1;
+                sum.done += rec.downloaded();
+                match rec.total_size {
+                    Some(t) if t > 0 => sum.total += t,
+                    _ => sum.sizes_known = false,
+                }
             }
             self.progress_dirty.store(true, Relaxed);
             let total = item.counter.load(Relaxed);
@@ -719,6 +787,13 @@ impl Inner {
                 st.last_sample = Some(Instant::now());
             } else {
                 st.speed = 0.0;
+            }
+            sum.speed += st.speed;
+        }
+        if let Some(f) = self.status.get() {
+            let was_active = self.status_active.swap(sum.active > 0, Relaxed);
+            if sum.active > 0 || was_active {
+                f(sum);
             }
         }
     }
@@ -773,6 +848,18 @@ impl Inner {
             }
         }
     }
+}
+
+/// Running downloads at a glance (tray tooltip).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransferSummary {
+    pub active: usize,
+    /// Bytes per second, all running downloads together.
+    pub speed: f64,
+    pub done: u64,
+    pub total: u64,
+    /// False when any running download's size is unknown (no overall percentage then).
+    pub sizes_known: bool,
 }
 
 async fn tick_loop(inner: Arc<Inner>) {
@@ -905,7 +992,10 @@ fn split_largest(item: &Item) -> Option<usize> {
 
 async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationToken) {
     let result = download(&inner, &item, &token).await;
-    let name = item.rec.lock().file_name.clone();
+    let (name, path) = {
+        let rec = item.rec.lock();
+        (rec.file_name.clone(), rec.path())
+    };
     let event = {
         let mut rec = item.rec.lock();
         match result {
@@ -916,7 +1006,7 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
                 rec.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
                 // The part map only matters for resuming; finished downloads keep just their size.
                 rec.segments.clear();
-                Some(Event::Completed { name })
+                Some(Event::Completed { id: item.id, name, path })
             }
             Err(_) if token.is_cancelled() => {
                 rec.status = Status::Stopped;

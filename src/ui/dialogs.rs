@@ -150,6 +150,9 @@ fn link(ui: &mut Ui, pal: &Palette, text: &str) -> Response {
     }
     let resp = ui.add(egui::Label::new(rt).sense(Sense::click()));
     ui.ctx().memory_mut(|m| m.data.insert_temp(Id::new(("link_h", text)), resp.hovered()));
+    if resp.has_focus() {
+        widgets::focus_ring(ui.painter(), resp.rect.expand(1.0), 4.0, pal);
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

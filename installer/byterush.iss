@@ -7,6 +7,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; Numeric version for the file properties; AppVersion may carry a label (e.g. 0.1.3-preview.1).
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
 #ifndef ExePath
   #error Pass /DExePath=<path to the release byterush.exe>
 #endif
@@ -28,7 +32,7 @@ AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
 AppCopyright=Copyright (c) 2026 smirsyad
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 VersionInfoDescription={#AppName} Setup
 
 DefaultDirName={autopf}\{#AppName}

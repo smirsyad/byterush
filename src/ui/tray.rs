@@ -1,7 +1,7 @@
 //! System tray icon: keeps ByteRush reachable while its window is hidden.
 
-use crate::engine::Engine;
-use crate::i18n::tr;
+use crate::engine::{Engine, TransferSummary};
+use crate::i18n::{tr, trf};
 use std::cell::RefCell;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -65,6 +65,56 @@ impl Tray {
         self.open.set_text(tr("tray.open"));
         self.quit.set_text(tr("tray.quit"));
     }
+}
+
+/// Newest transfer summary not yet applied, and the tooltip text shown.
+static PENDING: std::sync::Mutex<Option<TransferSummary>> = std::sync::Mutex::new(None);
+static SHOWN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Tooltip text: "ByteRush" when idle, the status while downloading, e.g.
+/// "2 downloading · 45% · 3.2 MB/s". Windows 11 puts the app name in front of the tooltip in
+/// the icon's accessible name, so screen readers hear "ByteRush, 2 downloading…"; repeating
+/// the name in the tooltip made them say it twice.
+pub fn status_text(s: &TransferSummary) -> String {
+    if s.active == 0 {
+        return "ByteRush".into();
+    }
+    let speed = crate::util::format_speed(s.speed);
+    if s.sizes_known && s.total > 0 {
+        let percent = ((s.done as f64 / s.total as f64) * 100.0).floor().clamp(0.0, 100.0) as u32;
+        trf("tray.tip_progress", &[("n", &s.active), ("percent", &percent), ("speed", &speed)])
+    } else {
+        trf("tray.tip_active", &[("n", &s.active), ("speed", &speed)])
+    }
+}
+
+/// Hands a new transfer summary to the UI thread (from any thread), where `apply_status`
+/// updates the tray tooltip and the taskbar button's progress.
+pub fn set_status(summary: TransferSummary) {
+    *PENDING.lock().unwrap() = Some(summary);
+    crate::win32::post_tray_status();
+}
+
+/// UI thread: applies the newest summary to the tray tooltip and taskbar progress.
+pub fn apply_status() {
+    let Some(s) = PENDING.lock().unwrap().take() else { return };
+    let progress = match s.active {
+        0 => None,
+        _ if s.sizes_known && s.total > 0 => Some((s.done, s.total)),
+        _ => Some((0, 0)),
+    };
+    crate::win32::set_taskbar_progress(progress);
+    let text = status_text(&s);
+    if *SHOWN.lock().unwrap() == text {
+        return;
+    }
+    ICON.with(|t| {
+        if let Some(icon) = t.borrow().as_ref() {
+            if icon.set_tooltip(Some(&text)).is_ok() {
+                *SHOWN.lock().unwrap() = text;
+            }
+        }
+    });
 }
 
 /// Saves state, removes the tray icon and exits. Used when the window may be hidden and

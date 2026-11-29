@@ -44,6 +44,11 @@ mod imp {
         main().is_some()
     }
 
+    /// The main window's handle, once known.
+    pub fn main_window() -> Option<isize> {
+        main()
+    }
+
     pub fn is_minimized() -> bool {
         main().is_some_and(|h| unsafe { IsIconic(h) } != 0)
     }
@@ -129,6 +134,77 @@ mod imp {
         }
     }
 
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const CLSID_TASKBAR_LIST: Guid = Guid(0x56FD_F344, 0xFD6D, 0x11D0, [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90]);
+    const IID_ITASKBAR_LIST3: Guid = Guid(0xEA1A_FB91, 0x9E28, 0x4B86, [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF]);
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn OleInitialize(reserved: *mut core::ffi::c_void) -> i32;
+        fn CoCreateInstance(clsid: *const Guid, outer: *mut core::ffi::c_void, ctx: u32, iid: *const Guid, out: *mut *mut core::ffi::c_void) -> i32;
+    }
+
+    /// Initialises COM/OLE on the UI thread (taskbar progress, drag and drop). Safe to repeat.
+    pub fn init_ole() {
+        unsafe { OleInitialize(std::ptr::null_mut()) };
+    }
+
+    thread_local! {
+        /// ITaskbarList3, created on first use on the UI thread (0 = not yet, -1 = unavailable),
+        /// and the last state sent, to skip repeats.
+        static TASKBAR: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+        static TASKBAR_LAST: std::cell::Cell<(u32, u64, u64)> = const { std::cell::Cell::new((u32::MAX, 0, 0)) };
+    }
+
+    /// Calls method `index` of the COM object's vtable.
+    unsafe fn vcall<F: Copy>(obj: isize, index: usize) -> F {
+        let vtbl = *(obj as *const *const usize);
+        std::mem::transmute_copy::<usize, F>(&*vtbl.add(index))
+    }
+
+    fn taskbar_list() -> Option<isize> {
+        TASKBAR.with(|t| {
+            if t.get() == 0 {
+                let mut obj: *mut core::ffi::c_void = std::ptr::null_mut();
+                const CLSCTX_INPROC_SERVER: u32 = 1;
+                let ok = unsafe {
+                    CoCreateInstance(&CLSID_TASKBAR_LIST, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_ITASKBAR_LIST3, &mut obj) >= 0
+                        && !obj.is_null()
+                        && vcall::<unsafe extern "system" fn(isize) -> i32>(obj as isize, 3)(obj as isize) >= 0 // HrInit
+                };
+                t.set(if ok { obj as isize } else { -1 });
+            }
+            Some(t.get()).filter(|p| *p > 0)
+        })
+    }
+
+    /// Taskbar button progress (UI thread). `total == 0` shows a moving "busy" bar, `None`
+    /// clears it.
+    pub fn set_taskbar_progress(progress: Option<(u64, u64)>) {
+        const TBPF_NOPROGRESS: u32 = 0;
+        const TBPF_INDETERMINATE: u32 = 1;
+        const TBPF_NORMAL: u32 = 2;
+        let (state, done, total) = match progress {
+            None => (TBPF_NOPROGRESS, 0, 0),
+            Some((_, 0)) => (TBPF_INDETERMINATE, 0, 0),
+            // Per-mille steps: the bar can't show more, and it saves redundant calls.
+            Some((d, t)) => (TBPF_NORMAL, d.min(t) * 1000 / t, 1000),
+        };
+        if TASKBAR_LAST.with(|l| l.get() == (state, done, total)) {
+            return;
+        }
+        let (Some(h), Some(tb)) = (main(), taskbar_list()) else { return };
+        unsafe {
+            // ITaskbarList3: SetProgressValue = 9, SetProgressState = 10.
+            vcall::<unsafe extern "system" fn(isize, isize, u32) -> i32>(tb, 10)(tb, h, state);
+            if state == TBPF_NORMAL {
+                vcall::<unsafe extern "system" fn(isize, isize, u64, u64) -> i32>(tb, 9)(tb, h, done, total);
+            }
+        }
+        TASKBAR_LAST.with(|l| l.set((state, done, total)));
+    }
+
     /// Asks the running copy to show its window (it may be minimized or in the tray).
     pub fn signal_running_instance() {
         const ASFW_ANY: u32 = u32::MAX;
@@ -152,7 +228,55 @@ mod imp {
         *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("ByteRush.Quit").as_ptr()) })
     }
 
+    /// Posted to the main window so the tray tooltip is updated on the UI thread (the tray
+    /// icon lives there), also while the window is in the tray and not drawing frames.
+    fn tray_status_message() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("ByteRush.TrayStatus").as_ptr()) })
+    }
+
+    static ON_TRAY_STATUS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+    /// Sets what runs on the UI thread after `post_tray_status`.
+    pub fn on_tray_status(f: impl Fn() + Send + Sync + 'static) {
+        let _ = ON_TRAY_STATUS.set(Box::new(f));
+    }
+
+    /// Asks the UI thread to apply a new tray status. Safe from any thread.
+    pub fn post_tray_status() {
+        if let Some(h) = main() {
+            unsafe { PostMessageW(h, tray_status_message(), 0, 0) };
+        }
+    }
+
+    /// Posted when the window is restored by something other than `show` while in the tray.
+    fn tray_fix_message() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("ByteRush.TrayFix").as_ptr()) })
+    }
+
     unsafe extern "system" fn session_wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+        const WM_SIZE: u32 = 0x0005;
+        const SIZE_MINIMIZED: usize = 1;
+        if msg == WM_SIZE && wparam != SIZE_MINIMIZED && IN_TRAY.load(Ordering::Relaxed) {
+            // Restored while ByteRush thinks it is in the tray, by something else: undoing Show
+            // Desktop (Win+D), Task Manager, window tools. It would stay without a taskbar button
+            // and ignore the close button, so finish the restore like `show` does. Posted, since
+            // restyling the window in the middle of its own WM_SIZE is not safe.
+            PostMessageW(hwnd, tray_fix_message(), 0, 0);
+        }
+        if msg == tray_fix_message() && msg != 0 {
+            if IN_TRAY.load(Ordering::Relaxed) && !is_minimized() && is_visible() {
+                show();
+            }
+            return 0;
+        }
+        if msg == tray_status_message() && msg != 0 {
+            if let Some(f) = ON_TRAY_STATUS.get() {
+                f();
+            }
+            return 0;
+        }
         if msg == show_message() && msg != 0 {
             show();
             return 0;
@@ -191,6 +315,8 @@ mod imp {
         }
         show_message();
         quit_message();
+        tray_status_message();
+        tray_fix_message();
         unsafe {
             let prev = SetWindowLongPtrW(h, GWLP_WNDPROC, session_wndproc as *const () as isize);
             PREV_WNDPROC.store(prev, Ordering::Relaxed);
@@ -315,6 +441,9 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub fn set_main_window(_: isize) {}
+    pub fn main_window() -> Option<isize> {
+        None
+    }
     pub fn available() -> bool {
         false
     }
