@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Browser extension 0.1.1: fixed "Unchecked runtime.lastError: Download must be in progress" on the extension's error page in Chromium browsers (seen in Helium), when a download was cancelled or stopped before the extension handled it. Downloads ByteRush takes over are now cancelled before the browser starts saving them, so with "Ask where to save each file" on, no Save As dialog flashes up for them.
+
 ## 0.1.6 (2026-11-29)
 
 - Under the ByteRush logo: what's downloading and how fast, or, when idle, how much you downloaded today and this month (one at a time). The amounts are counted on this PC and kept for about a year.

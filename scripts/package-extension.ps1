@@ -7,8 +7,9 @@
     byterush-extension-chrome-<version>.zip    Chrome Web Store / Edge Add-ons
     byterush-extension-firefox-<version>.zip   addons.mozilla.org
 
-  The source manifest declares both background forms so the unpacked folder loads anywhere;
-  each package keeps only what its store accepts.
+  The source manifest is the Chromium one (service worker), so the unpacked folder loads in
+  Chrome, Edge and Helium without warnings. The Firefox package gets background scripts
+  instead; load that zip for Firefox.
 #>
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem

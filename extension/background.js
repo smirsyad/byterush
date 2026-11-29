@@ -59,17 +59,21 @@ async function handoff(urls, { name, referrer } = {}) {
 
 const handled = new Set();
 
-async function capture(item) {
-  if (handled.has(item.id)) return;
+/** Whether ByteRush should take this download over (rules match and the app is running). */
+async function shouldTake(item) {
+  if (handled.has(item.id)) return false;
   handled.add(item.id);
   setTimeout(() => handled.delete(item.id), 60000);
 
   const s = await BR.settings();
   const url = item.finalUrl || item.url;
-  if (!s.capture || isPassThrough(url) || !BR.shouldCapture(item, s)) return;
+  if (!s.capture || isPassThrough(url) || !BR.shouldCapture(item, s)) return false;
   // Only take over when the app is actually there; otherwise the browser keeps the download.
-  if (!(await BR.ping(s.port, 900))) return;
+  return BR.ping(s.port, 900);
+}
 
+async function takeOver(item) {
+  const url = item.finalUrl || item.url;
   try {
     await chrome.downloads.cancel(item.id);
     await chrome.downloads.erase({ id: item.id });
@@ -85,13 +89,26 @@ async function capture(item) {
 
 if (chrome.downloads.onDeterminingFilename) {
   // Chromium: by now the file name, size and type are known, so the rules can be precise.
+  // The download waits for the decision (the listener returns true): a download ByteRush
+  // takes is cancelled before the browser starts saving it, and `suggest` is only called for
+  // one the browser keeps. Calling `suggest` for a download that is no longer in progress
+  // (cancelled, failed, or taken over) makes Chromium log "Unchecked runtime.lastError:
+  // Download must be in progress", which an extension can't catch.
   chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-    suggest();
-    capture(item);
+    shouldTake(item)
+      .catch(() => false)
+      .then(async (take) => {
+        if (take) return takeOver(item);
+        const [now] = await chrome.downloads.search({ id: item.id }).catch(() => []);
+        if (now && now.state === "in_progress") suggest();
+      });
+    return true;
   });
 } else {
   // Firefox
-  chrome.downloads.onCreated.addListener((item) => capture(item));
+  chrome.downloads.onCreated.addListener(async (item) => {
+    if (await shouldTake(item).catch(() => false)) takeOver(item);
+  });
 }
 
 // ---------------------------------------------------------------------------

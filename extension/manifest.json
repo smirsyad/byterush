@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ByteRush Download Manager",
   "short_name": "ByteRush",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Send downloads, links and media to the ByteRush desktop download manager for fast multi-connection downloading.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -23,8 +23,7 @@
     "open_in_tab": true
   },
   "background": {
-    "service_worker": "background.js",
-    "scripts": ["shared.js", "background.js"]
+    "service_worker": "background.js"
   },
   "permissions": ["downloads", "contextMenus", "storage", "cookies", "scripting", "notifications"],
   "host_permissions": ["<all_urls>"],

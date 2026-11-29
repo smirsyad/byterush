@@ -63,7 +63,7 @@ Every animation goes through [src/ui/anim.rs](src/ui/anim.rs), so **Settings →
 
 ## Browser extension
 
-The [extension/](extension) folder holds a Manifest V3 extension for Chrome, Edge, Brave, Opera and other Chromium browsers. The manifest also declares background scripts for Firefox (128 or newer).
+The [extension/](extension) folder holds a Manifest V3 extension for Chrome, Edge, Brave, Opera and other Chromium browsers. Firefox (128 or newer) uses a packaged build with background scripts instead of a service worker (see below).
 
 What it does:
 
@@ -82,7 +82,7 @@ What it does:
 
 **Firefox**
 1. Open `about:debugging#/runtime/this-firefox`.
-2. Click **Load Temporary Add-on…** and choose `extension/manifest.json`.
+2. Run `scripts\package-extension.ps1` (see [Packaging](#packaging-for-the-stores)), then click **Load Temporary Add-on…** and choose `dist\byterush-extension-firefox-<version>.zip`.
 3. Firefox asks before granting site access; allow it so the extension can reach the app and read cookies.
 
 The extension talks to the app on `http://127.0.0.1:15160`. If you change the port in the app (Settings → Integration), change it in the extension's options too.
@@ -104,7 +104,8 @@ Bump `version` in `extension/manifest.json` before each upload; the stores rejec
 
 ### Store listing
 
-[store/](store) holds everything for submission: [listing text, permission justifications and data-use answers](store/listing.md), the [privacy policy](store/privacy-policy.md) (plus a hostable [HTML version](store/privacy-policy.html)), and the images in `store/assets` (five 1280×800 screenshots, 440×280 and 1400×560 promo tiles, and store icons). The images are built from `store/src/*.html` with `scriptsender-store-assets.ps1`.
+[store/](store) holds everything for submission: [listing text, permission justifications and data-use answers](store/listing.md), the [privacy policy](store/privacy-policy.md) (plus a hostable [HTML version](store/privacy-policy.html)), and the images in `store/assets` (five 1280×800 screenshots, 440×280 and 1400×560 promo tiles, and store icons). The images are built from `store/src/*.html` with `scripts
+ender-store-assets.ps1`.
 
 ### Privacy
 
