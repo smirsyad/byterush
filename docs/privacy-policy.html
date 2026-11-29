@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ByteRush privacy policy</title>
+    <style>
+      :root {
+        --bg: #f5f6f9;
+        --surface: #ffffff;
+        --border: #dce0e8;
+        --text: #181b22;
+        --dim: #5e6574;
+        --accent: #5b7cff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #101217;
+          --surface: #181b22;
+          --border: #2a2e3a;
+          --text: #e7eaf1;
+          --dim: #989eae;
+          --accent: #7f94ff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 16px/1.65 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 56px 24px 80px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 8px;
+      }
+      .logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 11px;
+        background: linear-gradient(135deg, #8b5cff, #5b7cff 55%, #17c3f2);
+        display: grid;
+        place-items: center;
+      }
+      .wordmark {
+        font-size: 22px;
+        font-weight: 650;
+      }
+      .wordmark span {
+        background: linear-gradient(90deg, #5b7cff, #17c3f2);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      h1 {
+        font-size: 32px;
+        line-height: 1.2;
+        margin: 28px 0 4px;
+      }
+      .date {
+        color: var(--dim);
+        margin: 0 0 28px;
+      }
+      h2 {
+        font-size: 19px;
+        margin: 34px 0 8px;
+      }
+      .summary {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px 20px;
+      }
+      ul {
+        padding-left: 22px;
+      }
+      li + li {
+        margin-top: 4px;
+      }
+      code {
+        font: 14px "Cascadia Code", Consolas, monospace;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 1px 5px;
+      }
+      a {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="logo" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6.5 10l5.5 5.5 5.5-5.5M6 20h12" /></svg>
+        </div>
+        <div class="wordmark">Byte<span>Rush</span></div>
+      </header>
+
+      <h1>Privacy policy</h1>
+      <p class="date">Effective date: 29 November 2026</p>
+
+      <p>This policy covers the ByteRush browser extension and the ByteRush desktop app.</p>
+
+      <h2>Summary</h2>
+      <p class="summary">
+        ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Nothing is sent to us or to anyone else, and nothing is sold or shared.
+      </p>
+
+      <h2>What the extension handles</h2>
+      <p>When you send a link to ByteRush (by clicking a captured download, using the right-click menu, or using the popup), the extension passes these to the ByteRush app on your computer through <code>http://127.0.0.1</code>:</p>
+      <ul>
+        <li>the link address and, when known, the file name;</li>
+        <li>the address of the page the link came from (referrer);</li>
+        <li>your browser’s user agent;</li>
+        <li>the cookies of the site the link belongs to, only for a single link, and only when “Share the site’s cookies with ByteRush” is on (it can be turned off in the extension’s options).</li>
+      </ul>
+      <p>When you choose “Download all links on this page…”, the extension reads the link addresses on that page and sends the ones matching your file types. It does not read anything else on the page.</p>
+      <p>The extension stores its settings in your browser’s local storage: the app port, whether capture is on, file types, the size threshold, excluded sites and the cookie-sharing choice.</p>
+
+      <h2>What the app does with it</h2>
+      <p>The app uses the link, referrer, user agent and cookies only to download the file from the site it came from. Your download list and settings are saved on your computer in <code>%APPDATA%\ByteRush</code>. When a download finishes, the app deletes its cookies from that list.</p>
+
+      <h2>What we don’t do</h2>
+      <ul>
+        <li>No analytics, telemetry, advertising or tracking.</li>
+        <li>No accounts, and no data sent to the developer or third parties.</li>
+        <li>No sale or transfer of data, and no use of data for anything other than your downloads.</li>
+      </ul>
+
+      <h2>Your control</h2>
+      <ul>
+        <li>Turn download capture or cookie sharing off at any time in the extension’s options.</li>
+        <li>Add sites the extension should never capture from.</li>
+        <li>Remove downloads, and their saved details, in the app at any time, or uninstall the extension and app to remove everything they stored.</li>
+      </ul>
+
+      <h2>Changes</h2>
+      <p>If this policy changes, the new version will be published at this address with a new effective date.</p>
+
+      <h2>Contact</h2>
+      <p>Questions: open an issue at <a href="https://github.com/smirsyad/byterush/issues">github.com/smirsyad/byterush/issues</a>.</p>
+    </main>
+  </body>
+</html>

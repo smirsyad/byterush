@@ -1,7 +1,7 @@
 # ByteRush browser extension: store listing
 
 Copy-ready text and answers for the Chrome Web Store, Microsoft Edge Add-ons and Firefox Add-ons (AMO).
-Items in `[brackets]` need your details before you submit.
+All links are filled in; the text below is ready to paste.
 
 ## Packages and images
 
@@ -23,7 +23,7 @@ Rebuild the images with `scripts\render-store-assets.ps1` and the packages with 
 
 ## Description
 
-> **Requires the ByteRush desktop app (Windows), free from [app download link].**
+> **Requires the ByteRush desktop app (Windows), free from https://github.com/smirsyad/byterush/releases/latest.**
 >
 > ByteRush is a download manager that splits each file across up to 32 connections, so large downloads finish faster. They can also be paused, resumed after a restart, queued and scheduled. This extension connects your browser to the ByteRush app on your computer.
 >
@@ -37,7 +37,7 @@ Rebuild the images with `scripts\render-store-assets.ps1` and the packages with 
 > **Private by design**
 > The extension talks only to the ByteRush app on your own computer (127.0.0.1). It has no servers, no analytics and no tracking. Cookies are shared only for the single link you download, and the app deletes them when that download finishes. Every link opens in ByteRush’s “New download” window for you to confirm. Nothing downloads without your approval.
 >
-> Privacy policy: [privacy policy URL]
+> Privacy policy: https://smirsyad.github.io/byterush/privacy-policy.html
 
 ## Single purpose (Chrome Web Store)
 
@@ -74,7 +74,7 @@ The extension sends download links, file names, the referrer, the browser user a
 
 ## Checklist before submitting
 
-- [ ] Publish the privacy policy (`privacy-policy.html`) at a public URL and fill in `[privacy policy URL]`.
-- [ ] Fill in `[app download link]`, and your contact email in the privacy policy.
+- [x] Publish the privacy policy (`privacy-policy.html`) at a public URL (done: https://smirsyad.github.io/byterush/privacy-policy.html).
+- [x] App download link and privacy policy contact filled in.
 - [ ] Bump `version` in `extension/manifest.json` for every new upload, then run `scripts\package-extension.ps1`.
 - [ ] Chrome: one-time developer registration fee; Edge and AMO are free.

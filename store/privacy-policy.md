@@ -43,4 +43,4 @@ If this policy changes, the new version will be published at this address with a
 
 ## Contact
 
-Questions: [your contact email]
+Questions: open an issue at [github.com/smirsyad/byterush/issues](https://github.com/smirsyad/byterush/issues).
