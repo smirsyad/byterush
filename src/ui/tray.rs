@@ -64,7 +64,7 @@ impl Tray {
 
 /// Quits from the tray. The window may be hidden and getting no frames, so instead of a
 /// normal close this saves state, removes the icon and exits.
-fn quit_now(engine: &Engine) {
+pub fn quit_now(engine: &Engine) {
     engine.shutdown();
     ICON.with(|t| drop(t.borrow_mut().take()));
     std::process::exit(0);

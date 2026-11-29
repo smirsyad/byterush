@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-11-29)
+
+- Windows installer (`ByteRush-<version>-setup-x64.exe`): per-user install without admin rights, Start menu and optional desktop shortcut, 7 languages, light and dark mode, clean upgrade and uninstall.
+- Only one copy of ByteRush runs at a time. Starting it again brings the open window to the front, even from the tray, instead of starting a second copy that would overwrite the first one's download list.
+- ByteRush now saves its state when Windows shuts down or signs out, and when an installer closes it. Before, up to 15 seconds of download progress could be lost.
+
 ## 0.1.0 (2026-11-29)
 
 First release.

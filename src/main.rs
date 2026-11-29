@@ -11,7 +11,11 @@ mod util;
 mod win32;
 
 fn main() -> eframe::Result<()> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    if !win32::claim_single_instance() {
+        win32::signal_running_instance();
+        return Ok(());
+    }
+    let rt =tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .thread_name("byterush-worker")
         .enable_all()

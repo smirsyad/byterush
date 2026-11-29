@@ -108,6 +108,12 @@ impl App {
         let tray = Tray::create(engine.clone());
         // A link sent from the browser while the window is in the tray brings it back.
         engine.set_attention_handler(crate::win32::show);
+        // Windows shutdown/sign-out and installers (Restart Manager) close the app without a
+        // close request: save and exit the same way the tray's Quit does.
+        {
+            let engine = engine.clone();
+            crate::win32::on_session_end(move || super::tray::quit_now(&engine));
+        }
         Self {
             // The window was created with matching decorations (see main.rs).
             compact_applied: Some(settings.compact_titlebar),

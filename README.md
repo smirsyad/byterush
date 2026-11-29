@@ -153,6 +153,23 @@ With the default MSVC toolchain (Visual Studio Build Tools installed), no extra 
 
 App data (download list, queues, settings) is saved in `%APPDATA%\ByteRush\ByteRush\data\state.json`.
 
+### Installer
+
+```powershell
+winget install JRSoftware.InnoSetup   # once; needs Inno Setup 6.7 or later
+scripts\build-installer.ps1           # builds the release exe, then dist\ByteRush-<version>-setup-x64.exe
+```
+
+The installer ([installer/byterush.iss](installer/byterush.iss)):
+
+- installs for the current user without an admin prompt (`%LOCALAPPDATA%\Programs\ByteRush`), or for all users in Program Files if you choose that;
+- adds a Start menu shortcut (and optionally a desktop one) carrying the app's notification ID, so Windows notifications and taskbar grouping work;
+- has 7 languages and follows Windows' light or dark mode;
+- asks a running ByteRush to save and quit before an upgrade or uninstall;
+- on uninstall, asks whether to also delete the download list and settings (downloaded files are never touched).
+
+Silent install: `ByteRush-<version>-setup-x64.exe /VERYSILENT /CURRENTUSER`. The wizard artwork is rendered from the logo by `scripts\render-installer-art.ps1`.
+
 ## Code layout
 
 ```
@@ -161,6 +178,7 @@ build.rs           embeds the icon and version info into the .exe
 examples/
   gen_icons.rs     renders the SVG into every icon size
 extension/         browser extension (manifest, background, popup, options, icons)
+installer/         Inno Setup script, wizard artwork, Indonesian and Chinese installer translations
 src/
   engine.rs        download engine: segments, splitting, scheduling, retries, limiter, queues, persistence
   engine_tests.rs  end-to-end tests against a local HTTP server
