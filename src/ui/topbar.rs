@@ -45,9 +45,13 @@ impl App {
             let active = cache.any_running;
             let act = anim::bool_anim(&ctx, Id::new("brand_act"), active, 4.0);
             let logo = Rect::from_center_size(pos2(brand.left() + 30.0, brand.center().y), vec2(28.0, 28.0));
+            self.brand_sparkline(&ctx, p, brand, pal, cache, now);
             let tint = self.rush_tint(now);
             widgets::paint_logo_tinted(p, logo, now, act, tint);
-            let wm = widgets::paint_wordmark_tinted(p, pos2(logo.right() + 10.0, brand.center().y - 11.0), 16.5, pal.text, tint);
+            // Wordmark above, a small status line below.
+            let text_x = logo.right() + 10.0;
+            let wm = widgets::paint_wordmark_tinted(p, pos2(text_x, brand.center().y - 19.0), 16.5, pal.text, tint);
+            self.brand_status(&ctx, p, pos2(text_x, brand.center().y + 9.0), brand.right() - 12.0 - text_x, pal, cache, now);
             // Easter egg: clicking the logo or wordmark starts a "Cycle Rush". Click-only, so
             // dragging the window by this area still works.
             let hit = Rect::from_min_max(logo.min - vec2(4.0, 4.0), pos2(wm.right() + 4.0, logo.max.y + 4.0));
@@ -194,6 +198,108 @@ impl App {
             }
             if resp.clicked() {
                 self.search.clear();
+            }
+        }
+    }
+
+    /// Behind the brand: a faint line of the total speed over the last 30 s. It scrolls while
+    /// downloading and fades out once everything has been idle for a while.
+    fn brand_sparkline(&mut self, ctx: &egui::Context, p: &egui::Painter, brand: Rect, pal: &Palette, cache: &RowCache, now: f64) {
+        const SAMPLES: usize = 60;
+        const STEP: f64 = 0.5;
+        if now - self.speed_hist_at >= STEP {
+            self.speed_hist.push_back(cache.total_speed as f32);
+            while self.speed_hist.len() > SAMPLES {
+                self.speed_hist.pop_front();
+            }
+            self.speed_hist_at = now;
+        }
+        let peak = self.speed_hist.iter().copied().fold(0.0f32, f32::max);
+        let vis = anim::smooth_live(ctx, Id::new("brand_spark_vis"), if peak > 1024.0 { 1.0 } else { 0.0 }, 2.0);
+        if vis < 0.01 || self.speed_hist.len() < 2 {
+            return;
+        }
+        // Headroom so the peak stays in the lower half, clear of the wordmark.
+        let scale = anim::smooth_live(ctx, Id::new("brand_spark_max"), peak.max(1.0) * 1.8, 3.0);
+        let area = Rect::from_min_max(pos2(brand.left(), brand.top() + 6.0), pos2(brand.right() - 1.0, brand.bottom() - 1.0));
+        // Scroll smoothly between samples instead of stepping every half second.
+        let frac = if anim::enabled() { ((now - self.speed_hist_at) / STEP).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let n = self.speed_hist.len();
+        let dx = area.width() / (SAMPLES - 1) as f32;
+        let x0 = area.right() - (n - 1) as f32 * dx - frac * dx;
+        let pts: Vec<egui::Pos2> = self
+            .speed_hist
+            .iter()
+            .enumerate()
+            .map(|(i, v)| pos2(x0 + i as f32 * dx, area.bottom() - (v / scale).clamp(0.0, 1.0) * area.height()))
+            .collect();
+        // Fades in from the left, so the line seems to trail out of the logo.
+        let weight = |x: f32| {
+            let t = ((x - area.left()) / (area.width() * 0.75)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t) * vis
+        };
+        let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
+        // Soft fill under the line, fading towards the bottom.
+        let mut mesh = egui::Mesh::default();
+        for (i, pt) in pts.iter().enumerate() {
+            mesh.colored_vertex(*pt, fade(pal.accent, 0.10 * weight(pt.x)));
+            mesh.colored_vertex(pos2(pt.x, area.bottom()), fade(pal.accent, 0.0));
+            if i > 0 {
+                let k = (i * 2) as u32;
+                mesh.add_triangle(k - 2, k - 1, k);
+                mesh.add_triangle(k - 1, k + 1, k);
+            }
+        }
+        clip.add(egui::Shape::mesh(mesh));
+        for w in pts.windows(2) {
+            let a = weight((w[0].x + w[1].x) * 0.5);
+            if a > 0.01 {
+                clip.line_segment([w[0], w[1]], Stroke::new(1.25f32, fade(pal.accent, 0.4 * a)));
+            }
+        }
+        if cache.any_running {
+            anim::request_live_frame(ctx);
+        }
+    }
+
+    /// Under the wordmark: live status while downloading; when idle, today's and this month's
+    /// downloaded amount, one at a time, cross-fading every few seconds.
+    #[allow(clippy::too_many_arguments)]
+    fn brand_status(&mut self, ctx: &egui::Context, p: &egui::Painter, at: egui::Pos2, max_w: f32, pal: &Palette, cache: &RowCache, now: f64) {
+        let active = cache.counts.active;
+        let live = anim::bool_anim(ctx, Id::new("brand_live"), active > 0, 6.0);
+        let col = pal.text_dim;
+        if live > 0.01 {
+            let speed = anim::smooth_live(ctx, Id::new("total_speed"), cache.total_speed as f32, 4.0);
+            let text = trf("tray.tip_active", &[("n", &active), ("speed", &util::format_speed(speed as f64))]);
+            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 11.5, fade(col, live), max_w);
+        }
+        if live < 0.99 {
+            let (today, month) = self.engine.usage();
+            let idle = 1.0 - live;
+            if month == 0 {
+                widgets::paint_text(p, at, Align2::LEFT_CENTER, tr("brand.ready"), 11.5, fade(col, idle), max_w);
+                return;
+            }
+            // Alternates only while ByteRush is in front: nobody reads it otherwise, and each
+            // cross-fade costs frames. The fade runs at 30 fps, plenty for text opacity.
+            const PERIOD: f64 = 8.0;
+            const FADE: f64 = 0.35;
+            let front = anim::awake() && crate::win32::is_foreground();
+            let (slot, t) = ((now / PERIOD).floor() as i64, now % PERIOD);
+            let a = if !front || !anim::enabled() { 1.0 } else { ((t / FADE).min((PERIOD - t) / FADE)).clamp(0.0, 1.0) as f32 };
+            let text = if slot % 2 == 0 {
+                trf("brand.today", &[("size", &util::format_size(today))])
+            } else {
+                trf("brand.month", &[("size", &util::format_size(month))])
+            };
+            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 11.5, fade(col, idle * a), max_w);
+            if front {
+                if a < 1.0 {
+                    anim::request_after(ctx, 1.0 / 30.0);
+                } else {
+                    anim::request_after(ctx, (PERIOD - t - FADE).max(0.02) as f32);
+                }
             }
         }
     }

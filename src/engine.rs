@@ -206,6 +206,8 @@ struct Persist {
     downloads: Vec<DownloadRecord>,
     queues: Vec<Queue>,
     settings: Settings,
+    /// Bytes downloaded per local day ("YYYY-MM-DD"), for the usage line under the logo.
+    usage: std::collections::BTreeMap<String, u64>,
 }
 
 pub struct Inner {
@@ -231,6 +233,8 @@ pub struct Inner {
     status_active: AtomicBool,
     /// The browser extension has talked to the integration endpoint this session.
     pub(crate) extension_seen: AtomicBool,
+    /// Bytes downloaded per local day ("YYYY-MM-DD"), about the last 13 months.
+    usage: Mutex<std::collections::BTreeMap<String, u64>>,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -264,6 +268,7 @@ impl Engine {
             t0.elapsed().as_secs_f64() * 1000.0
         ));
 
+        let usage = persist.usage;
         let mut queues = persist.queues;
         if !queues.iter().any(|q| q.id == MAIN_QUEUE) {
             queues.insert(0, Queue::new(MAIN_QUEUE, "Main queue"));
@@ -303,6 +308,7 @@ impl Engine {
             client,
             items: RwLock::new(items),
             queues: RwLock::new(queues),
+            usage: Mutex::new(usage),
             settings: RwLock::new(settings),
             global,
             events: Mutex::new(Vec::new()),
@@ -327,6 +333,16 @@ impl Engine {
 
     pub fn set_attention_handler(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.0.attention.set(Box::new(f));
+    }
+
+    /// Bytes downloaded today and this month (local time).
+    pub fn usage(&self) -> (u64, u64) {
+        let now = chrono::Local::now();
+        let (day, month) = (now.format("%Y-%m-%d").to_string(), now.format("%Y-%m").to_string());
+        let usage = self.0.usage.lock();
+        let today = usage.get(&day).copied().unwrap_or(0);
+        let this_month = usage.range(month.clone()..).take_while(|(k, _)| k.starts_with(&month)).map(|(_, v)| *v).sum();
+        (today, this_month)
     }
 
     /// Whether the browser extension has contacted ByteRush this session.
@@ -830,8 +846,25 @@ impl Inner {
         }
     }
 
+    /// Adds downloaded bytes to today's usage, keeping about the last 13 months.
+    fn add_usage(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut usage = self.usage.lock();
+        *usage.entry(day).or_insert(0) += bytes;
+        while usage.len() > 400 {
+            let oldest = usage.keys().next().cloned();
+            if let Some(k) = oldest {
+                usage.remove(&k);
+            }
+        }
+    }
+
     fn tick_stats(&self, dt: f64) {
         let mut sum = TransferSummary { sizes_known: true, ..Default::default() };
+        let mut received = 0u64;
         for item in self.items.read().iter() {
             // Finished and paused downloads have nothing to measure (their speed was zeroed on stop).
             if !item.is_running() {
@@ -852,6 +885,7 @@ impl Inner {
             let mut st = item.stats.lock();
             let delta = total.saturating_sub(st.last_total);
             st.last_total = total;
+            received += delta;
             if running {
                 let inst = delta as f64 / dt.max(0.05);
                 st.speed = if st.samples == 0 {
@@ -871,6 +905,7 @@ impl Inner {
             }
             sum.speed += st.speed;
         }
+        self.add_usage(received);
         if let Some(f) = self.status.get() {
             let was_active = self.status_active.swap(sum.active > 0, Relaxed);
             if sum.active > 0 || was_active {
@@ -940,6 +975,7 @@ impl Inner {
             downloads: self.items.read().iter().map(|i| i.rec.lock().clone()).collect(),
             queues: self.queues.read().clone(),
             settings: self.settings.read().clone(),
+            usage: self.usage.lock().clone(),
         };
         if let Some(dir) = self.data_file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -1133,7 +1169,16 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
         item.running.store(false, Relaxed);
     }
     item.touch();
-    item.stats.lock().speed = 0.0;
+    // Count what arrived since the last stats tick (the usage line would miss it otherwise).
+    let rest = {
+        let mut st = item.stats.lock();
+        st.speed = 0.0;
+        let total = item.counter.load(Relaxed);
+        let rest = total.saturating_sub(st.last_total);
+        st.last_total = total;
+        rest
+    };
+    inner.add_usage(rest);
     inner.mark_dirty();
     match event {
         Some(e) => inner.push_event(e),

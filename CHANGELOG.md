@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 (2026-11-29)
+
+- Under the ByteRush logo: what's downloading and how fast, or, when idle, how much you downloaded today and this month (one at a time). The amounts are counted on this PC and kept for about a year.
+- A faint graph of the total download speed over the last 30 seconds runs behind the logo while downloading, and fades away when it stops.
+- **Sort into folders by type** (Settings → General): new downloads go into Video, Music, Documents, Programs, Compressed or Images subfolders of the download folder (other files stay in the folder itself). The New download dialog says which folder; choosing a different folder there still wins.
+
 ## 0.1.5 (2026-11-29)
 
 - The window reopens where you left it: same size, position and maximized state (if that monitor is still connected).

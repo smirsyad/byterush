@@ -111,6 +111,10 @@ pub struct App {
     pub(crate) dwm_border: Option<Color32>,
     /// Logo easter egg ("Cycle Rush"): (start, end) in egui time.
     pub(crate) rush: Option<(f64, f64)>,
+    /// Total speed, sampled twice a second over the last 30 s (brand sparkline), and when the
+    /// last sample was taken.
+    pub(crate) speed_hist: std::collections::VecDeque<f32>,
+    pub(crate) speed_hist_at: f64,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -212,6 +216,8 @@ impl App {
             dwm_border: None,
             rush: None,
             placement_pending: None,
+            speed_hist: std::collections::VecDeque::new(),
+            speed_hist_at: 0.0,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -691,10 +697,18 @@ impl App {
                     let single = req.urls.len() == 1;
                     let count = req.urls.len();
                     for url in req.urls {
+                        let file_name = if single { req.name.clone() } else { None };
+                        // Sorting by type: each link goes into its own type's folder.
+                        let save_dir = match &req.sort {
+                            Some(s) if !single => {
+                                s.folder_for(&file_name.clone().or_else(|| util::filename_from_url(&url)).unwrap_or_default())
+                            }
+                            _ => req.dir.clone(),
+                        };
                         self.engine.add(AddOptions {
                             url,
-                            file_name: if single { req.name.clone() } else { None },
-                            save_dir: req.dir.clone(),
+                            file_name,
+                            save_dir,
                             connections: req.connections,
                             queue_id: if req.start { None } else { Some(req.queue) },
                             start: req.start,

@@ -208,6 +208,9 @@ pub struct AddRequest {
     pub size: Option<u64>,
     pub resumable: bool,
     pub headers: Headers,
+    /// Sort by type applies: each link's folder follows its file type (`dir` is the folder of
+    /// a single link).
+    pub sort: Option<Settings>,
 }
 
 pub enum AddResult {
@@ -232,6 +235,8 @@ pub struct AddDialog {
     card_key: u8,
     card_since: f64,
     headers: Headers,
+    /// Settings for "sort by type", while it is on and the folder hasn't been changed by hand.
+    sort: Option<Settings>,
 }
 
 fn parse_urls(text: &str) -> Vec<String> {
@@ -260,6 +265,7 @@ impl AddDialog {
             card_key: 255,
             card_since: 0.0,
             headers,
+            sort: s.sort_by_type.then(|| s.clone()),
         }
     }
 
@@ -285,6 +291,7 @@ impl AddDialog {
             size,
             resumable,
             headers: self.headers.clone(),
+            sort: self.sort.clone(),
         })
     }
 
@@ -303,6 +310,24 @@ impl AddDialog {
                         self.name = n.clone();
                     }
                 }
+            }
+        }
+
+        // Sorting by type: the folder follows the file name until it's changed by hand.
+        let mut sorted_into = None;
+        if let Some(s) = &self.sort {
+            let dir = match urls.as_slice() {
+                [url] => {
+                    let name = Some(self.name.trim()).filter(|n| !n.is_empty()).map(String::from).or_else(|| util::filename_from_url(url));
+                    let name = name.unwrap_or_default();
+                    sorted_into = Category::from_file_name(&name).folder();
+                    s.folder_for(&name)
+                }
+                _ => s.download_dir.clone(),
+            };
+            let dir = dir.display().to_string();
+            if self.dir != dir {
+                self.dir = dir;
             }
         }
 
@@ -340,13 +365,26 @@ impl AddDialog {
             field_label(ui, pal, tr("add.save_to"));
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 110.0;
-                ui.add(input(&mut self.dir).desired_width(w));
+                if ui.add(input(&mut self.dir).desired_width(w)).changed() {
+                    self.sort = None;
+                }
                 if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
                     if let Some(p) = rfd::FileDialog::new().set_directory(&self.dir).pick_folder() {
                         self.dir = p.display().to_string();
+                        self.sort = None;
                     }
                 }
             });
+            // Says where sorting puts it: the end of a long path is often scrolled out of view.
+            let hint = match sorted_into {
+                _ if self.sort.is_none() => None,
+                _ if urls.len() > 1 => Some(tr("add.sorted_many").to_string()),
+                Some(folder) => Some(trf("add.sorted", &[("folder", &folder)])),
+                None => None,
+            };
+            if let Some(hint) = hint {
+                ui.label(RichText::new(hint).size(11.5).color(pal.text_dim));
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("add.connections")).color(pal.text_dim));
@@ -578,6 +616,8 @@ impl SettingsDialog {
                 }
             }
         });
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.sort_type"), tr("set.sort_type_sub"), &mut self.s.sort_by_type);
         ui.add_space(8.0);
         field_label(ui, pal, tr("set.connections"));
         ui.add(Slider::new(&mut self.s.connections, 1..=32));

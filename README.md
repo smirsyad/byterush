@@ -5,6 +5,23 @@
 
 ByteRush is written in Rust. Its feature set follows [AB Download Manager](https://github.com/amir1376/ab-download-manager), with its own design. Built with **egui/eframe** (GUI) and **tokio** + **reqwest** (networking, rustls TLS).
 
+**[Download for Windows](https://github.com/smirsyad/byterush/releases/latest)** (installer or portable zip, Windows 10 and 11, x64).
+
+## Screenshots
+
+<p align="center"><img src="docs/screenshots/main-dark.png" alt="ByteRush main window in the dark Graphite theme: three downloads running with their progress, speed and time left, plus paused, failed and finished downloads. The details panel shows the selected download's live speed graph and connection map." width="100%"></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/new-download.png" alt="New download dialog: ByteRush checked the link's name, size (3.19 GB) and resume support, and will save the video into the Video folder."></td>
+    <td width="50%"><img src="docs/screenshots/main-light.png" alt="Main window in the light Daylight theme, with a download almost finished; its connection map shows the parts split across 20 connections."></td>
+  </tr>
+  <tr>
+    <td align="center">Links are checked before you start (name, size, resume support)</td>
+    <td align="center">8 themes, light and dark; here Daylight</td>
+  </tr>
+</table>
+
 ## Brand
 
 The logo is a download arrow falling fast, with speed streaks, landing on a tray, on a violet → blue → cyan gradient (`#8B5CFF → #5B7CFF → #17C3F2`).
@@ -33,7 +50,7 @@ cargo run --example gen_icons --features icons
 | Browser sessions | Downloads sent from the extension use the page's cookies, referrer and user agent; if a server rejects the browser headers, the app retries with only the cookie |
 | Speed limiter | Global limit (Settings → Network) |
 | Queues and scheduler | Any number of queues, each with a "downloads at once" limit, start/stop times and weekdays |
-| Categories | Compressed, Documents, Music, Programs, Video, Images, Other |
+| Categories | Compressed, Documents, Music, Programs, Video, Images, Other; optionally saves each type into its own subfolder of the download folder (Settings → General) |
 | File info probing | The New download dialog fetches name, size and resume support before you start |
 | Batch add | Paste many links at once |
 | Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI |

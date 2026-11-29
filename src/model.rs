@@ -26,6 +26,20 @@ impl Category {
         Category::Other,
     ];
 
+    /// The subfolder of the download folder this type goes into when sorting by type.
+    /// Other files stay in the download folder itself.
+    pub fn folder(self) -> Option<&'static str> {
+        match self {
+            Category::Compressed => Some("Compressed"),
+            Category::Documents => Some("Documents"),
+            Category::Music => Some("Music"),
+            Category::Programs => Some("Programs"),
+            Category::Video => Some("Video"),
+            Category::Images => Some("Images"),
+            Category::Other => None,
+        }
+    }
+
     pub fn from_file_name(name: &str) -> Self {
         let Some((_, ext)) = name.rsplit_once('.') else {
             return Category::Other;
@@ -318,6 +332,8 @@ pub struct Settings {
     pub compact_rows: bool,
     /// Offer to download links to files copied in other apps.
     pub clipboard_watch: bool,
+    /// Save new downloads into subfolders by file type (Video, Music, Documents...).
+    pub sort_by_type: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -368,6 +384,38 @@ impl Default for Settings {
             columns: Vec::new(),
             compact_rows: false,
             clipboard_watch: false,
+            sort_by_type: false,
         }
+    }
+}
+
+impl Settings {
+    /// Where a new download named `file_name` goes by default: the download folder, or with
+    /// "sort by type" on, its type's subfolder.
+    pub fn folder_for(&self, file_name: &str) -> PathBuf {
+        match Category::from_file_name(file_name).folder() {
+            Some(sub) if self.sort_by_type => self.download_dir.join(sub),
+            _ => self.download_dir.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_by_type_folders() {
+        let base = PathBuf::from("dl");
+        let mut s = Settings { download_dir: base.clone(), ..Default::default() };
+        assert_eq!(s.folder_for("movie.mkv"), base);
+        s.sort_by_type = true;
+        assert_eq!(s.folder_for("movie.MKV"), base.join("Video"));
+        assert_eq!(s.folder_for("setup.exe"), base.join("Programs"));
+        assert_eq!(s.folder_for("notes.pdf"), base.join("Documents"));
+        assert_eq!(s.folder_for("archive.7z"), base.join("Compressed"));
+        // Unknown types and names without an extension stay in the download folder.
+        assert_eq!(s.folder_for("data.xyz"), base);
+        assert_eq!(s.folder_for("download"), base);
     }
 }
