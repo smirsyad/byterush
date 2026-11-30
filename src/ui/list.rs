@@ -24,6 +24,9 @@ pub(crate) struct Col {
     pub title: &'static str,
     pub x: f32,
     pub w: f32,
+    /// 1 when fully shown; between 0 and 1 while the column folds away or comes back as the
+    /// window narrows or widens.
+    pub vis: f32,
 }
 
 /// The columns after Name, in their default order and widths.
@@ -50,12 +53,13 @@ pub(crate) fn column_prefs(saved: &[ColumnPref]) -> Vec<ColumnPref> {
 
 /// Name first (it takes the remaining width), then the visible columns in the user's order.
 /// When the window is too narrow, columns are dropped from the end.
-fn columns(width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
-    let mut used: Vec<(&'static str, Option<SortKey>, f32)> = prefs
+fn columns(ctx: &egui::Context, width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
+    let all: Vec<(&'static str, Option<SortKey>, f32)> = prefs
         .iter()
         .filter(|p| p.visible)
         .filter_map(|p| COLUMN_DEFS.iter().find(|d| d.0 == p.key).map(|d| (d.0, d.1, p.width)))
         .collect();
+    let mut used = all.clone();
     // Too narrow for all of them: drop the least important first (when added, time left,
     // speed…), keeping progress and status to the last.
     const DROP_ORDER: [&str; 6] = ["col.added", "col.eta", "col.speed", "col.size", "col.status", "col.progress"];
@@ -65,12 +69,21 @@ fn columns(width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
         }
         used.retain(|c| c.0 != key);
     }
-    let fixed: f32 = used.iter().map(|c| c.2).sum();
+    // Columns fold away (and come back) smoothly instead of popping as the width changes.
+    let shown: Vec<(&'static str, Option<SortKey>, f32, f32)> = all
+        .into_iter()
+        .filter_map(|(title, key, w)| {
+            let keep = used.iter().any(|u| u.0 == title);
+            let v = anim::ease_in_out(anim::bool_anim(ctx, egui::Id::new(("col_fit", title)), keep, 9.0));
+            (v > 0.005).then_some((title, key, w * v, v))
+        })
+        .collect();
+    let fixed: f32 = shown.iter().map(|c| c.2).sum();
     let name_w = (width - fixed - 30.0).max(NAME_MIN_W);
-    let mut cols = vec![Col { key: Some(SortKey::Name), title: "col.name", x: 16.0, w: name_w }];
+    let mut cols = vec![Col { key: Some(SortKey::Name), title: "col.name", x: 16.0, w: name_w, vis: 1.0 }];
     let mut x = 16.0 + name_w;
-    for (title, key, w) in used {
-        cols.push(Col { key, title, x, w });
+    for (title, key, w, vis) in shown {
+        cols.push(Col { key, title, x, w, vis });
         x += w;
     }
     cols
@@ -81,7 +94,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let prefs = self.col_override.clone().unwrap_or_else(|| column_prefs(&self.settings.columns));
-        let cols = columns(ui.available_width(), &prefs);
+        let cols = columns(&ctx, ui.available_width(), &prefs);
         let row_h = if self.settings.compact_rows { ROW_H_COMPACT } else { ROW_H };
         if self.filter == Filter::Completed && !cache.visible.is_empty() {
             self.finished_bar(ui, pal, cache);
@@ -354,6 +367,13 @@ impl App {
         let at = |c: &Col, dy: f32| pos2(r.left() + c.x + 6.0, cy + dy);
 
         for c in cols {
+            // Each cell stays inside its column, and fades with it while the column folds.
+            let painter = {
+                let cell = Rect::from_min_max(pos2(r.left() + c.x, r.top()), pos2(r.left() + c.x + c.w, r.bottom()));
+                let mut p = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
+                p.multiply_opacity(c.vis);
+                p
+            };
             match c.title {
                 "col.name" => {
                     let cat = row.category;

@@ -14,7 +14,9 @@ mod win32;
 
 fn main() -> eframe::Result<()> {
     let at_sign_in = autostart::launched_at_sign_in();
-    if !win32::claim_single_instance() {
+    // A relaunch after a renderer failed to start (see below) runs while the failed copy exits.
+    let stage: u8 = std::env::var("BYTERUSH_RENDER_STAGE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if !engine::isolated() && !win32::claim_single_instance() && stage == 0 {
         // A sign-in launch finding ByteRush already open must not pop its window up.
         if !at_sign_in {
             win32::signal_running_instance();
@@ -34,7 +36,7 @@ fn main() -> eframe::Result<()> {
     // in Task Manager, and the portable build can be moved.
     {
         let mut s = engine.settings();
-        let on = autostart::refresh();
+        let on = if engine::isolated() { s.start_with_windows } else { autostart::refresh() };
         if on != s.start_with_windows {
             s.start_with_windows = on;
             engine.update_settings(s);
@@ -59,48 +61,91 @@ fn main() -> eframe::Result<()> {
     if let Some(p) = engine.settings().window.filter(|p| p.w >= 600.0 && p.h >= 400.0 && win32::on_screen(p.x, p.y, p.w, p.h)) {
         viewport = viewport.with_inner_size([p.w, p.h]).with_position([p.x, p.y]).with_maximized(p.maximized);
     }
-    let mut options = eframe::NativeOptions { viewport, renderer: pick_renderer(), ..Default::default() };
+    crate::perf::note("startup: main");
+    let picked = std::time::Instant::now();
+    let (renderer, backends) = pick_renderer(stage);
+    crate::perf::note(&format!("startup: renderer {renderer:?} ({backends:?}) chosen in {:.0} ms", picked.elapsed().as_secs_f64() * 1000.0));
+    let mut options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
     // eframe's wgpu setup also enables OpenGL, and just probing it can crash a graphics driver
     // before any window opens (an AMD OpenGL driver did, Nov 2026). wgpu here only ever runs on
     // Vulkan or Direct3D 12; OpenGL is the glow renderer's job.
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(backends);
         // The integrated GPU: plenty for a 2D interface, and on laptops with two GPUs it keeps
         // the dedicated one asleep (battery) and loads one driver stack, not two (measured:
         // ~140 MB less memory, 31 fewer threads). WGPU_POWER_PREF=high overrides.
         setup.power_preference = eframe::wgpu::PowerPreference::from_env().unwrap_or(eframe::wgpu::PowerPreference::LowPower);
+        // BYTERUSH_SOFTWARE=1: Windows' software renderer, for broken GPU drivers (and testing).
+        if std::env::var_os("BYTERUSH_SOFTWARE").is_some() {
+            setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[eframe::wgpu::Adapter], _| {
+                adapters
+                    .iter()
+                    .find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
+                    .cloned()
+                    .ok_or_else(|| "no software renderer".to_string())
+            }));
+        }
     }
 
-    let result = eframe::run_native(
-        "ByteRush",
-        options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine, start_in_tray)))),
-    );
+    // BYTERUSH_TEST_FAIL_STAGE=<n>: pretend stage n's renderer failed (tests the relaunch).
+    let fail_test = std::env::var("BYTERUSH_TEST_FAIL_STAGE").ok().and_then(|s| s.parse::<u8>().ok()) == Some(stage);
+    let result = if fail_test {
+        Err(eframe::Error::AppCreation("test: renderer failure".into()))
+    } else {
+        eframe::run_native("ByteRush", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine, start_in_tray)))))
+    };
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    // The renderer couldn't start (no usable GPU driver, a broken one, a VM): try the next one
+    // in a fresh process, since a window system can't be set up twice in one. Vulkan, then
+    // Direct3D 12 (which includes the software renderer), then OpenGL.
+    if let Err(e) = &result {
+        if stage < 2 {
+            crate::perf::note(&format!("renderer failed at stage {stage}: {e}; relaunching"));
+            if let Ok(exe) = std::env::current_exe() {
+                let spawned = std::process::Command::new(exe)
+                    .args(std::env::args_os().skip(1))
+                    .env("BYTERUSH_RENDER_STAGE", (stage + 1).to_string())
+                    .spawn();
+                if spawned.is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
     result
 }
 
-/// wgpu (Vulkan / Direct3D 12) waits for the display without spinning the CPU, while OpenGL
-/// drivers on Windows often busy-wait: measured at 120 fps, ~22% of a core versus ~100%.
-/// A failed wgpu start can't be retried in-process, so check for an adapter first and use
-/// OpenGL when there is none (old GPUs, some remote sessions). `BYTERUSH_RENDERER=glow|wgpu`
-/// overrides the choice.
-fn pick_renderer() -> eframe::Renderer {
-    match std::env::var("BYTERUSH_RENDERER").as_deref() {
-        Ok("glow") => return eframe::Renderer::Glow,
-        Ok("wgpu") => return eframe::Renderer::Wgpu,
+/// Which renderer, and which wgpu backends, for a start-up `stage` (0 first try; 1 and 2 are
+/// relaunches after a failure). wgpu waits for the display without spinning the CPU, while
+/// OpenGL drivers on Windows often busy-wait (measured at 120 fps: ~22% of a core versus ~100%),
+/// so OpenGL is the last resort.
+///
+/// Stage 0: Vulkan when a real GPU has Vulkan drivers (what ByteRush is tuned on), otherwise
+/// Direct3D 12: GPUs without Vulkan drivers, and Windows' software renderer (WARP) on VMs,
+/// remote sessions and PCs without a GPU driver. Stage 1: Direct3D 12. Stage 2: OpenGL.
+/// `BYTERUSH_RENDERER=glow|vulkan|dx12` overrides the first try.
+fn pick_renderer(stage: u8) -> (eframe::Renderer, eframe::wgpu::Backends) {
+    use eframe::wgpu::{self, Backends, DeviceType};
+    let (wgpu_r, glow_r) = (eframe::Renderer::Wgpu, eframe::Renderer::Glow);
+    match (stage, std::env::var("BYTERUSH_RENDERER").as_deref()) {
+        (1, _) => return (wgpu_r, Backends::DX12),
+        (2.., _) => return (glow_r, Backends::VULKAN),
+        (_, Ok("glow")) => return (glow_r, Backends::VULKAN),
+        (_, Ok("vulkan")) => return (wgpu_r, Backends::VULKAN),
+        (_, Ok("dx12" | "wgpu")) => return (wgpu_r, Backends::DX12),
         _ => {}
     }
-    use eframe::wgpu;
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..Default::default()
-    });
-    if instance.enumerate_adapters(wgpu::Backends::PRIMARY).is_empty() {
-        eframe::Renderer::Glow
-    } else {
-        eframe::Renderer::Wgpu
+    if std::env::var_os("BYTERUSH_SOFTWARE").is_some() {
+        return (wgpu_r, Backends::DX12);
     }
+    let adapters = |b: Backends| wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: b, ..Default::default() }).enumerate_adapters(b);
+    if adapters(Backends::VULKAN).iter().any(|a| a.get_info().device_type != DeviceType::Cpu) {
+        return (wgpu_r, Backends::VULKAN);
+    }
+    if !adapters(Backends::DX12).is_empty() {
+        return (wgpu_r, Backends::DX12);
+    }
+    (glow_r, Backends::VULKAN)
 }
 
 fn window_icon() -> Option<egui::IconData> {

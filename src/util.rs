@@ -255,3 +255,56 @@ mod checksum_tests {
         let _ = std::fs::remove_file(&p);
     }
 }
+
+/// Marks a file sparse (or not again) on NTFS. A new file that is pre-sized and then written at
+/// several offsets at once (one per connection) would otherwise make Windows zero-fill
+/// everything before each far write first: gigabytes of extra writes, and a stalled write
+/// call. Ignored where unsupported (FAT32, exFAT, some network shares).
+pub fn set_sparse(file: &File, sparse: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeviceIoControl(h: isize, code: u32, inb: *const u8, insz: u32, outb: *mut u8, outsz: u32, ret: *mut u32, ov: *mut u8) -> i32;
+        }
+        const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+        // FILE_SET_SPARSE_BUFFER { BOOLEAN SetSparse }
+        let flag = sparse as u8;
+        let mut ret = 0u32;
+        unsafe {
+            DeviceIoControl(file.as_raw_handle() as isize, FSCTL_SET_SPARSE, &flag, 1, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (file, sparse);
+    }
+}
+
+/// Measures the stall of the first far write into a freshly pre-sized file, plain vs sparse
+/// (opt-in): `cargo test --release far_write_stall -- --ignored --nocapture`
+#[cfg(test)]
+mod far_write_bench {
+    #[test]
+    #[ignore]
+    fn far_write_stall() {
+        let size: u64 = 4 << 30;
+        for sparse in [false, true, false, true] {
+            let p = std::env::temp_dir().join(format!("byterush-farwrite-{}-{sparse}.bin", std::process::id()));
+            let f = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&p).unwrap();
+            if sparse {
+                super::set_sparse(&f, true);
+            }
+            f.set_len(size).unwrap();
+            let t = std::time::Instant::now();
+            super::write_all_at(&f, &[7u8; 64 * 1024], size - 64 * 1024).unwrap();
+            f.sync_all().unwrap();
+            let dt = t.elapsed();
+            let on_disk = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            println!("FARWRITE 4 GiB file, sparse={sparse}: first write near the end took {:.0} ms (file length {} MiB)", dt.as_secs_f64() * 1000.0, on_disk >> 20);
+            drop(f);
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}

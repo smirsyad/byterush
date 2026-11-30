@@ -10,7 +10,7 @@ fn rate_limited_server_still_completes_with_fewer_connections() {
     let e = env("ratelimit");
     let data = Arc::new(pattern(6 * 1024 * 1024));
     // Allows 2 downloads at a time (+1 for the probe that may still be closing).
-    let port = e.rt.block_on(serve_full(data.clone(), true, 2, None, 3));
+    let port = e.rt.block_on(serve_full(data.clone(), true, 2, None, 3, usize::MAX));
     let id = add(&e, port, 8);
     let rec = wait(&e, id, 60, |i| i.rec.lock().status == Status::Completed);
     assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
@@ -27,7 +27,7 @@ async fn serve(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64) -> u16 {
 
 /// Like `serve`, but answers 403 unless the request carries `cookie: <required>`.
 async fn serve_auth(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64, required: Option<&'static str>) -> u16 {
-    serve_full(data, ranges, delay_ms, required, usize::MAX).await
+    serve_full(data, ranges, delay_ms, required, usize::MAX, usize::MAX).await
 }
 
 /// Full test server: answers 429 while more than `max_conns` downloads are in flight.
@@ -37,6 +37,8 @@ async fn serve_full(
     delay_ms: u64,
     required: Option<&'static str>,
     max_conns: usize,
+    // Ranges starting at or after this byte are served 6x slower (a lagging connection).
+    slow_from: usize,
 ) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -114,7 +116,8 @@ async fn serve_full(
                         return;
                     }
                     if delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let d = if start >= slow_from { delay_ms * 6 } else { delay_ms };
+                        tokio::time::sleep(Duration::from_millis(d)).await;
                     }
                 }
             });
@@ -348,4 +351,153 @@ fn bench_history() {
         size as f64 / 1_048_576.0,
         tick
     );
+}
+
+/// CPU time used by this process so far, in seconds (user + kernel).
+fn process_cpu_secs() -> f64 {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessTimes(p: isize, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
+        }
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+        (k + u) as f64 / 1e7
+    }
+    #[cfg(not(windows))]
+    {
+        0.0
+    }
+}
+
+/// Throughput benchmark (opt-in): 512 MiB from a local server at full speed, 16 connections.
+/// `cargo test --release bench_throughput -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_throughput() {
+    let e = env("throughput");
+    let size = 512 * 1024 * 1024;
+    let data = Arc::new(pattern(size));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let (t0, c0) = (Instant::now(), process_cpu_secs());
+    let id = add(&e, port, 16);
+    let rec = wait(&e, id, 300, |i| i.rec.lock().status == Status::Completed);
+    let (secs, cpu) = (t0.elapsed().as_secs_f64(), process_cpu_secs() - c0);
+    let ok = std::fs::read(rec.path()).map(|d| d == *data).unwrap_or(false);
+    println!(
+        "BENCH 512 MiB, 16 connections: {:.2} s, {:.0} MB/s, CPU {:.2} s (test server included), byte-exact: {ok}",
+        secs,
+        size as f64 / 1e6 / secs,
+        cpu
+    );
+    assert!(ok);
+}
+
+/// Which HTTP version ByteRush's download connections get from an HTTPS CDN (opt-in, needs
+/// the network). HTTP/2 means all parts share one connection.
+#[test]
+#[ignore]
+fn http_version_check() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let e = env("httpver");
+    let url = "https://github.com/smirsyad/byterush/releases/download/v0.2.0/ByteRush-0.2.0-setup-x64.exe";
+    let client = e.engine.0.part_client().clone();
+    rt.block_on(async {
+        let reqs = (0..4u64).map(|k| {
+            let c = client.clone();
+            async move {
+                let r = c.get(url).header(RANGE, format!("bytes={}-{}", k * 100_000, k * 100_000 + 99_999)).send().await.unwrap();
+                (r.version(), r.remote_addr())
+            }
+        });
+        for (k, (v, addr)) in futures_util::future::join_all(reqs).await.into_iter().enumerate() {
+            println!("HTTPVER part {k}: {v:?} via {addr:?}");
+        }
+    });
+}
+
+/// While downloading over several connections the file is sparse (no zero-filling before far
+/// writes); once complete it is an ordinary file with exactly the right bytes.
+#[cfg(windows)]
+#[test]
+fn file_is_sparse_while_downloading_and_ordinary_after() {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE: u32 = 0x200;
+    let e = env("sparse");
+    let data = Arc::new(pattern(8 * 1024 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 2));
+    let id = add(&e, port, 4);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().downloaded() > 512 * 1024);
+    let attrs = std::fs::metadata(rec.path()).unwrap().file_attributes();
+    assert!(attrs & SPARSE != 0, "expected a sparse file while downloading, attributes {attrs:#x}");
+    let rec = wait(&e, id, 60, |i| i.rec.lock().status == Status::Completed);
+    let attrs = std::fs::metadata(rec.path()).unwrap().file_attributes();
+    assert!(attrs & SPARSE == 0, "expected an ordinary file when done, attributes {attrs:#x}");
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+/// Endgame: two connections on a 3 MB file start with 1.5 MB each. When one finishes, the
+/// other's remainder is under the normal 2 MB split size, so before this change the free
+/// connection just stopped. Now it takes over half of the remaining part.
+#[test]
+fn free_connection_helps_with_the_last_part() {
+    let e = env("endgame");
+    let data = Arc::new(pattern(3 * 1024 * 1024));
+    // The second half comes in 6x slower: its connection lags behind the first.
+    let port = e.rt.block_on(serve_full(data.clone(), true, 4, None, usize::MAX, data.len() / 2));
+    let id = add(&e, port, 2);
+    let rec = wait(&e, id, 60, |i| {
+        let r = i.rec.lock();
+        r.segments.len() >= 3 || r.status == Status::Completed
+    });
+    assert!(rec.segments.len() >= 3, "no endgame split happened (status {:?})", rec.status);
+    let rec = wait(&e, id, 60, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+/// CPU at a realistic speed (opt-in): 512 MiB limited to 100 MB/s, 16 connections.
+#[test]
+#[ignore]
+fn bench_cpu_at_100mbs() {
+    let e = env("cpu100");
+    let mut s = e.engine.settings();
+    s.speed_limit_enabled = true;
+    s.speed_limit_kbps = 100 * 1000 * 1000 / 1024;
+    e.engine.update_settings(s);
+    let size = 512 * 1024 * 1024;
+    let data = Arc::new(pattern(size));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let (t0, c0) = (Instant::now(), process_cpu_secs());
+    let id = add(&e, port, 16);
+    wait(&e, id, 120, |i| i.rec.lock().status == Status::Completed);
+    let (secs, cpu) = (t0.elapsed().as_secs_f64(), process_cpu_secs() - c0);
+    println!("CPU100 {:.1} s, {:.0} MB/s, CPU {:.2} s = {:.1}% of one core (test server included)", secs, size as f64 / 1e6 / secs, cpu, cpu / secs * 100.0);
+}
+
+/// Real-world download speed (opt-in, needs the network): BYTERUSH_BENCH_URL, 8 connections.
+#[test]
+#[ignore]
+fn bench_real_url() {
+    let url = std::env::var("BYTERUSH_BENCH_URL").expect("set BYTERUSH_BENCH_URL");
+    let e = env("realurl");
+    let id = e.engine.add(AddOptions {
+        checksum: None,
+        url,
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 8,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    });
+    let t0 = Instant::now();
+    let rec = wait(&e, id, 600, |i| i.rec.lock().status == Status::Completed);
+    let secs = t0.elapsed().as_secs_f64();
+    let size = rec.total_size.unwrap_or(0);
+    println!("REAL {} MB in {:.1} s = {:.1} MB/s", size / 1_000_000, secs, size as f64 / 1e6 / secs);
+    let _ = std::fs::remove_dir_all(&e.dir);
 }

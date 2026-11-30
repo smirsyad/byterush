@@ -1,6 +1,6 @@
 [package]
 name = "byterush"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "ByteRush - a fast multi-connection download manager with a fully animated UI"
 license = "MIT"
@@ -9,6 +9,9 @@ build = "build.rs"
 
 [dependencies]
 eframe = { version = "0.31", features = ["wgpu"] }
+# eframe turns off wgpu's optional backends; Direct3D 12 adds Windows' software renderer (WARP)
+# for PCs without a usable GPU driver: VMs, remote sessions, and test machines.
+wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 egui = "0.31"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tokio-util = "0.7"

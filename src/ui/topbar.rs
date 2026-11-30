@@ -562,11 +562,16 @@ impl App {
         if now - self.disk_free.0 > 10.0 {
             self.disk_free = (now, crate::win32::disk_free(&s.download_dir));
         }
-        if let (Some(free), false) = (self.disk_free.1, narrow) {
-            let low = remaining > free;
-            let col = if low { pal.warning } else { pal.text_faint };
-            let g = galley(trf("sb.disk", &[("size", &util::format_size(free))]), col);
-            let r = Rect::from_min_size(pos2(rx - g.size().x, top), g.size());
+        let low = self.disk_free.1.is_some_and(|free| remaining > free);
+        let disk_text = match (self.disk_free.1, narrow) {
+            (Some(free), false) => Some(trf("sb.disk", &[("size", &util::format_size(free))])),
+            _ => None,
+        };
+        if let Some((text, a)) = self.sb_fade(&ctx, "disk", disk_text) {
+            let col = fade(if low { pal.warning } else { pal.text_faint }, a);
+            let g = galley(text, col);
+            let x0 = anim::smooth(&ctx, Id::new("sb_x_disk"), rx - g.size().x, 14.0);
+            let r = Rect::from_min_size(pos2(x0, top), g.size());
             let tip = if low { trf("sb.disk_low_tip", &[("size", &util::format_size(remaining))]) } else { tr("sb.disk_tip").to_string() };
             if hit(ui, "disk", r, &tip).clicked() {
                 let _ = open::that(&s.download_dir);
@@ -576,18 +581,25 @@ impl App {
             right_start = r.left();
         }
         // Next scheduled queue start.
-        if let (Some((name, when)), false) = (next_queue_start(&self.queues), narrow) {
-            let today = chrono::Local::now().date_naive();
-            let time = when.format("%H:%M").to_string();
-            let when_text = if when.date() == today {
-                time
-            } else if when.date() == today.succ_opt().unwrap_or(today) {
-                trf("sb.tomorrow", &[("time", &time)])
-            } else {
-                when.format("%a %H:%M").to_string()
-            };
-            let g = galley(trf("sb.next", &[("name", &name), ("when", &when_text)]), pal.text_faint);
-            let r = Rect::from_min_size(pos2(rx - g.size().x, top), g.size());
+        let next_text = match (next_queue_start(&self.queues), narrow) {
+            (Some((name, when)), false) => {
+                let today = chrono::Local::now().date_naive();
+                let time = when.format("%H:%M").to_string();
+                let when_text = if when.date() == today {
+                    time
+                } else if when.date() == today.succ_opt().unwrap_or(today) {
+                    trf("sb.tomorrow", &[("time", &time)])
+                } else {
+                    when.format("%a %H:%M").to_string()
+                };
+                Some(trf("sb.next", &[("name", &name), ("when", &when_text)]))
+            }
+            _ => None,
+        };
+        if let Some((text, a)) = self.sb_fade(&ctx, "next", next_text) {
+            let g = galley(text, fade(pal.text_faint, a));
+            let x0 = anim::smooth(&ctx, Id::new("sb_x_next"), rx - g.size().x, 14.0);
+            let r = Rect::from_min_size(pos2(x0, top), g.size());
             if r.left() > rect.left() + 360.0 {
                 if hit(ui, "next", r, tr("sb.next_tip")).clicked() {
                     self.actions.push(Action::OpenQueues);
@@ -599,14 +611,15 @@ impl App {
         }
         // "Then: shut down" while that's armed in the tray menu; click to cancel.
         let after = super::tray::after_done();
-        if after != 0 {
-            let text = if after == 2 { tr("sb.after_shutdown") } else { tr("sb.after_sleep") };
-            let g = galley(format!("{text}  ✕"), pal.warning);
-            let r = Rect::from_min_size(pos2(rx - g.size().x, top), g.size());
+        let after_text = (after != 0).then(|| format!("{}  ✕", if after == 2 { tr("sb.after_shutdown") } else { tr("sb.after_sleep") }));
+        if let Some((text, a)) = self.sb_fade(&ctx, "after", after_text) {
+            let g = galley(text, fade(pal.warning, a));
+            let x0 = anim::smooth(&ctx, Id::new("sb_x_after"), rx - g.size().x, 14.0);
+            let r = Rect::from_min_size(pos2(x0, top), g.size());
             if hit(ui, "after", r, tr("sb.after_tip")).clicked() {
                 super::tray::set_after_done(0);
             }
-            painter.rect_filled(r.expand2(vec2(6.0, 3.0)), 6.0, fade(pal.warning, 0.14));
+            painter.rect_filled(r.expand2(vec2(6.0, 3.0)), 6.0, fade(pal.warning, 0.14 * a));
             painter.galley(r.min, g, pal.warning);
             right_start = r.left();
         }
@@ -631,16 +644,20 @@ impl App {
         painter.galley(pos2(x + 15.0, top), speed, pal.text);
         x += 15.0 + speed_w;
         // The limit, when one is on (click: the same menu).
-        if s.speed_limit_enabled && s.speed_limit_kbps > 0 {
-            x += 10.0;
-            let g = galley(trf("sb.limit", &[("speed", &util::format_speed(s.speed_limit_kbps as f64 * 1024.0))]), pal.accent);
+        let limit_text = (s.speed_limit_enabled && s.speed_limit_kbps > 0)
+            .then(|| trf("sb.limit", &[("speed", &util::format_speed(s.speed_limit_kbps as f64 * 1024.0))]));
+        if let Some((text, a)) = self.sb_fade(&ctx, "limit", limit_text) {
+            x += 10.0 * a;
+            let g = galley(text, fade(pal.accent, a));
             let r = Rect::from_min_size(pos2(x, top), g.size());
             if hit(ui, "limit", r, tr("sb.speed_tip")).clicked() {
                 ui.memory_mut(|m| m.toggle_popup(popup_id));
             }
-            painter.rect_filled(r.expand2(vec2(6.0, 3.0)), 6.0, pal.accent_soft);
+            painter.rect_filled(r.expand2(vec2(6.0, 3.0)), 6.0, fade(pal.accent_soft, a));
+            let w = g.size().x;
             painter.galley(r.min, g, pal.accent);
-            x = r.right();
+            // The counts after it slide over as it fades in or out.
+            x += w * a;
         }
         #[allow(deprecated)]
         egui::popup_above_or_below_widget(ui, popup_id, &speed_resp, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
@@ -705,9 +722,12 @@ impl App {
             }
         }
         // Time left for everything running, at the current speed (if there's room).
-        if !narrow && active > 0 && size > got && cache.total_speed > 1.0 {
+        let eta_text = (!narrow && active > 0 && size > got && cache.total_speed > 1.0).then(|| {
             let secs = (size - got) as f64 / cache.total_speed;
-            let g = galley(format!("·  {}", trf("sb.left", &[("time", &util::format_eta(secs))])), pal.text_faint);
+            format!("·  {}", trf("sb.left", &[("time", &util::format_eta(secs))]))
+        });
+        if let Some((text, a)) = self.sb_fade(&ctx, "eta", eta_text) {
+            let g = galley(text, fade(pal.text_faint, a));
             if x + 10.0 + g.size().x < right_start - 16.0 {
                 painter.galley(pos2(x + 10.0, top), g, pal.text_faint);
             }
@@ -767,4 +787,19 @@ fn next_queue_start(queues: &[crate::model::Queue]) -> Option<(String, chrono::N
                 .map(|t| (q.display_name().to_string(), t))
         })
         .min_by_key(|(_, t)| *t)
+}
+
+impl App {
+    /// A status bar item that fades in and out. It remembers its last text, so it can still fade
+    /// out after it's gone. Returns the text and its opacity while it's visible at all.
+    fn sb_fade(&mut self, ctx: &egui::Context, key: &'static str, text: Option<String>) -> Option<(String, f32)> {
+        let a = anim::bool_anim(ctx, Id::new(("sb_fade", key)), text.is_some(), 10.0);
+        if let Some(t) = text {
+            self.sb_texts.insert(key, t);
+        }
+        if a < 0.01 {
+            return None;
+        }
+        self.sb_texts.get(key).map(|t| (t.clone(), a))
+    }
 }

@@ -135,7 +135,9 @@ How:
 
 Diagnostics (environment variables):
 - `BYTERUSH_PERF=<file>` appends per-section timings (avg, p95, max) and repaint causes to `<file>` every 5 s.
-- `BYTERUSH_RENDERER=glow|wgpu` forces a renderer.
+- `BYTERUSH_RENDERER=glow|vulkan|dx12` forces a renderer; `BYTERUSH_SOFTWARE=1` uses Windows' software renderer.
+- `BYTERUSH_DATA_DIR=<folder>` runs an isolated copy with its data in that folder, next to an installed ByteRush without touching it (no single-instance hand-over, no Start with Windows changes). Handy for testing and measuring.
+- With `BYTERUSH_PERF` set, the log also records start-up steps, the time between frames (`ui.frame_gap`) and late frames ("hitch").
 - `BYTERUSH_BENCH_STATE=<state.json> cargo test --release bench_history -- --ignored --nocapture` measures load and save time for a given history.
 
 ## Languages

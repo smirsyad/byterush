@@ -147,6 +147,12 @@ pub struct App {
     /// Confetti in flight, and finished downloads that should burst when their row is drawn.
     confetti: Vec<Confetto>,
     pub(crate) celebrate_ids: HashSet<u64>,
+    /// Perf log only: when the last frame ended, and the gap before it (ms).
+    frame_pacing: (Option<std::time::Instant>, f64),
+    /// Frames drawn so far (start-up notes in the perf log).
+    frames_drawn: u64,
+    /// Last text of status bar items, so they can fade out after they're gone.
+    pub(crate) sb_texts: HashMap<&'static str, String>,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -156,6 +162,11 @@ pub struct App {
 impl App {
     /// `start_in_tray`: launched at sign-in with "Start minimized" on.
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, start_in_tray: bool) -> Self {
+        crate::perf::note("startup: creating the app (window and renderer are up)");
+        if let Some(rs) = &cc.wgpu_render_state {
+            let i = rs.adapter.get_info();
+            crate::perf::note(&format!("startup: GPU {} ({:?}, {:?})", i.name, i.backend, i.device_type));
+        }
         engine.attach_ctx(cc.egui_ctx.clone());
         // COM/OLE for the taskbar progress and drag and drop (winit's own drop support is off).
         crate::win32::init_ole();
@@ -271,6 +282,9 @@ impl App {
             ripple: None,
             confetti: Vec::new(),
             celebrate_ids: HashSet::new(),
+            frame_pacing: (None, f64::INFINITY),
+            frames_drawn: 0,
+            sb_texts: HashMap::new(),
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -1032,6 +1046,10 @@ fn setup_style(ctx: &Context) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
+        if self.frames_drawn < 3 {
+            crate::perf::note(&format!("startup: frame {} begins", self.frames_drawn + 1));
+        }
+        self.frames_drawn += 1;
         let now = ctx.input(|i| i.time);
         if self.tray_start_pending {
             if crate::win32::is_visible() {
@@ -1192,7 +1210,8 @@ impl eframe::App for App {
             anim::set_frame_interval(f32::INFINITY);
             anim::set_live_interval(f32::INFINITY);
         } else {
-            let live = if focused { 1.0 / 60.0 } else { 1.0 / 20.0 };
+            // Unfocused: 30 fps, so progress still looks fluid while you work in another window.
+            let live = if focused { 1.0 / 60.0 } else { 1.0 / 30.0 };
             anim::set_frame_interval(if focused { 0.0 } else { live });
             anim::set_live_interval(live);
             anim::request_after(ctx, if animating { live } else { 1.0 });
@@ -1211,6 +1230,30 @@ impl eframe::App for App {
             }
         }
         crate::perf::record("ui.update (total)", frame_start.elapsed());
+        // Frame pacing (perf log only): the time between frames, which includes the GPU and
+        // presenting, not just this code. A "hitch" is a late frame in the middle of a smooth
+        // run: the previous gap was a normal frame, this one is over 40 ms.
+        if crate::perf::enabled() {
+            let t = std::time::Instant::now();
+            let prev_gap = self.frame_pacing.1;
+            if let Some(last) = self.frame_pacing.0 {
+                let gap = t.duration_since(last);
+                if gap < std::time::Duration::from_millis(500) {
+                    crate::perf::record("ui.frame_gap", gap);
+                }
+                // Over two display frames but too short to be idling (idle frames are ~1 s apart).
+                let _ = prev_gap;
+                if gap > std::time::Duration::from_millis(34) && gap < std::time::Duration::from_millis(300) {
+                    crate::perf::note(&format!(
+                        "hitch: {:.0} ms between frames (this frame's update {:.1} ms)",
+                        gap.as_secs_f64() * 1000.0,
+                        frame_start.elapsed().as_secs_f64() * 1000.0
+                    ));
+                }
+                self.frame_pacing.1 = gap.as_secs_f64() * 1000.0;
+            }
+            self.frame_pacing.0 = Some(t);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

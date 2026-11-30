@@ -23,6 +23,12 @@ use tokio_util::sync::CancellationToken;
 pub const HISTORY_LEN: usize = 90;
 /// A running segment is only split if at least this much remains.
 const MIN_SPLIT: u64 = 2 * 1024 * 1024;
+/// Near the end, when nothing is big enough to split normally, free connections still help
+/// with parts down to this size (a slow last connection no longer holds everyone up).
+const ENDGAME_SPLIT: u64 = 512 * 1024;
+/// Each connection writes what it received in pieces of up to this size, or at least this often.
+const WRITE_BUF: usize = 256 * 1024;
+const FLUSH_EVERY: Duration = Duration::from_millis(150);
 /// Minimum size of an initial part.
 const MIN_PART: u64 = 256 * 1024;
 
@@ -253,6 +259,9 @@ struct Persist {
 pub struct Inner {
     rt: Handle,
     client: reqwest::Client,
+    /// HTTP/1.1 only, for the download connections: over HTTP/2 every part to one server would
+    /// share a single connection, which defeats downloading in parallel.
+    parts: reqwest::Client,
     items: RwLock<Vec<Arc<Item>>>,
     queues: RwLock<Vec<Queue>>,
     settings: RwLock<Settings>,
@@ -284,7 +293,17 @@ pub struct Inner {
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
 
+/// Isolated mode for testing and measuring: `BYTERUSH_DATA_DIR=<folder>` keeps the data there,
+/// and the copy runs next to an installed ByteRush without touching it (no single-instance
+/// hand-over, no Start with Windows changes).
+pub fn isolated() -> bool {
+    std::env::var_os("BYTERUSH_DATA_DIR").is_some()
+}
+
 fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("BYTERUSH_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     directories::ProjectDirs::from("app", "ByteRush", "ByteRush")
         .map(|p| p.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))
@@ -340,6 +359,14 @@ impl Engine {
             .pool_max_idle_per_host(32)
             .build()
             .expect("failed to build HTTP client");
+        let parts = reqwest::Client::builder()
+            .user_agent(concat!("ByteRush/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(40))
+            .pool_max_idle_per_host(32)
+            .http1_only()
+            .build()
+            .expect("failed to build HTTP client");
 
         let settings = persist.settings;
         let global = Limiter::new(global_rate(&settings));
@@ -347,6 +374,7 @@ impl Engine {
         Self(Arc::new(Inner {
             rt,
             client,
+            parts,
             items: RwLock::new(items),
             queues: RwLock::new(queues),
             usage: Mutex::new(usage),
@@ -701,7 +729,7 @@ impl Engine {
         if old.integration != s.integration || old.port != s.port {
             self.restart_integration();
         }
-        if old.start_with_windows != s.start_with_windows {
+        if old.start_with_windows != s.start_with_windows && !isolated() {
             if let Err(e) = crate::autostart::set(s.start_with_windows) {
                 crate::perf::note(&format!("start with Windows: {e}"));
             }
@@ -1016,6 +1044,12 @@ fn short_error(e: &anyhow::Error) -> String {
 }
 
 impl Inner {
+    /// The HTTP client the download connections use.
+    #[cfg(test)]
+    pub(crate) fn part_client(&self) -> &reqwest::Client {
+        &self.parts
+    }
+
     fn find(&self, id: u64) -> Option<Arc<Item>> {
         self.items.read().iter().find(|i| i.id == id).cloned()
     }
@@ -1409,7 +1443,7 @@ fn build_segments(size: Option<u64>, resumable: bool, conns: u64) -> Vec<Segment
 }
 
 /// Splits the segment with the most bytes left in half, giving the back half to a new connection.
-fn split_largest(item: &Item) -> Option<usize> {
+fn split_largest(item: &Item, min: u64) -> Option<usize> {
     let mut r = item.rec.lock();
     if !r.resumable || r.total_size.is_none() {
         return None;
@@ -1421,7 +1455,7 @@ fn split_largest(item: &Item) -> Option<usize> {
         .filter(|(_, s)| !s.is_done() && !s.is_open())
         .map(|(i, s)| (i, s.remaining()))
         .max_by_key(|x| x.1)?;
-    if rem < MIN_SPLIT {
+    if rem < min {
         return None;
     }
     let seg = &mut r.segments[idx];
@@ -1448,6 +1482,10 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
                 rec.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
                 // The part map only matters for resuming; finished downloads keep just their size.
                 rec.segments.clear();
+                // Fully written now: back to an ordinary file.
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+                    util::set_sparse(&f, false);
+                }
                 Some(Event::Completed { id: item.id, name, path })
             }
             Err(_) if token.is_cancelled() => {
@@ -1542,6 +1580,9 @@ async fn download(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToke
         let file = std::fs::File::create(&path)
             .with_context(|| format!("cannot create {}", path.display()))?;
         if let Some(size) = info.size {
+            if info.resumable {
+                util::set_sparse(&file, true);
+            }
             file.set_len(size).context("cannot allocate file")?;
         }
         let mut r = item.rec.lock();
@@ -1682,7 +1723,8 @@ impl Scheduler {
                 .enumerate()
                 .find(|(i, s)| !s.is_done() && !self.active.contains(i))
                 .map(|(i, _)| i);
-            match orphan.or_else(|| split_largest(&self.item)) {
+            let split = || split_largest(&self.item, MIN_SPLIT).or_else(|| split_largest(&self.item, ENDGAME_SPLIT));
+            match orphan.or_else(split) {
                 Some(idx) => self.launch(idx, delay),
                 None => break,
             }
@@ -1755,7 +1797,7 @@ async fn fetch_segment(
         return Ok(());
     }
 
-    let mut req = with_headers(inner.client.get(&url), &headers);
+    let mut req = with_headers(inner.parts.get(&url), &headers);
     if resumable {
         let range = if end == OPEN_END {
             format!("bytes={pos}-")
@@ -1784,39 +1826,42 @@ async fn fetch_segment(
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     let mut stream = resp.bytes_stream();
+    // Received bytes are collected and written in bigger pieces (every 256 KB or 150 ms):
+    // far fewer disk writes and lock round-trips than one per network chunk. Whatever is
+    // buffered is still written when the connection drops or the download is paused.
+    let mut buf: Vec<u8> = Vec::with_capacity(WRITE_BUF);
+    let mut last_flush = Instant::now();
     loop {
         let next = tokio::select! {
             c = stream.next() => c,
-            _ = token.cancelled() => bail!("cancelled"),
+            _ = token.cancelled() => {
+                flush_part(item, idx, &file, &mut buf)?;
+                bail!("cancelled");
+            }
         };
-        let Some(chunk) = next else { break };
-        let chunk = chunk.context("connection lost")?;
-        let n = chunk.len();
-        if n == 0 {
+        let chunk = match next {
+            Some(Ok(c)) => c,
+            Some(Err(e)) => {
+                flush_part(item, idx, &file, &mut buf)?;
+                return Err(anyhow::Error::from(e).context("connection lost"));
+            }
+            None => {
+                flush_part(item, idx, &file, &mut buf)?;
+                break;
+            }
+        };
+        if chunk.is_empty() {
             continue;
         }
-        item.limiter.acquire(n).await;
-        inner.global.acquire(n).await;
-
-        // The segment end can shrink at any time when another connection steals half of it.
-        let (wpos, take) = {
-            let r = item.rec.lock();
-            let s = &r.segments[idx];
-            let p = s.pos();
-            let take = if s.is_open() {
-                n
-            } else {
-                (s.end.saturating_sub(p) as usize).min(n)
-            };
-            (p, take)
-        };
-        if take > 0 {
-            util::write_all_at(&file, &chunk[..take], wpos).context("disk write failed")?;
-            item.rec.lock().segments[idx].downloaded += take as u64;
-            item.counter.fetch_add(take as u64, Relaxed);
-        }
-        if take < n || item.rec.lock().segments[idx].is_done() {
+        item.limiter.acquire(chunk.len()).await;
+        inner.global.acquire(chunk.len()).await;
+        buf.extend_from_slice(&chunk);
+        if (buf.len() >= WRITE_BUF || last_flush.elapsed() >= FLUSH_EVERY) && flush_part(item, idx, &file, &mut buf)? {
+            // This part is complete (or another connection took over the rest of it).
             return Ok(());
+        }
+        if buf.is_empty() {
+            last_flush = Instant::now();
         }
     }
 
@@ -1830,6 +1875,40 @@ async fn fetch_segment(
         bail!("connection closed early");
     }
     Ok(())
+}
+
+/// Writes `buf` at the part's current position and clears it. Returns true when the part is
+/// done, including when another connection split it and took over what's left. The write runs
+/// with `block_in_place`, so the async runtime moves other tasks off this thread meanwhile.
+fn flush_part(item: &Item, idx: usize, file: &std::fs::File, buf: &mut Vec<u8>) -> Result<bool> {
+    if buf.is_empty() {
+        return Ok(item.rec.lock().segments[idx].is_done());
+    }
+    let n = buf.len();
+    // The part's end can shrink at any time when another connection splits it.
+    let (pos, take) = {
+        let r = item.rec.lock();
+        let s = &r.segments[idx];
+        let p = s.pos();
+        (p, if s.is_open() { n } else { (s.end.saturating_sub(p) as usize).min(n) })
+    };
+    if take > 0 {
+        tokio::task::block_in_place(|| util::write_all_at(file, &buf[..take], pos)).context("disk write failed")?;
+    }
+    let done = {
+        let mut r = item.rec.lock();
+        let s = &mut r.segments[idx];
+        s.downloaded += take as u64;
+        // A split between reading the end and here can shorten the part below what was just
+        // written; the bytes past it are correct but belong to the new part, so cap the count.
+        if !s.is_open() {
+            s.downloaded = s.downloaded.min(s.end.saturating_sub(s.start));
+        }
+        s.is_done()
+    };
+    item.counter.fetch_add(take as u64, Relaxed);
+    buf.clear();
+    Ok(take < n || done)
 }
 
 #[cfg(test)]

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 (2026-11-30)
+
+- Narrowing the window no longer makes list columns vanish: they fold away smoothly (and come back when it widens).
+- Status bar items (time left, free space, the next scheduled queue, "Then: shut down", the speed-limit badge) fade in and out instead of popping, and neighbours glide into place.
+- Download progress stays more fluid when ByteRush isn't the active window (30 instead of 20 updates a second).
+- **Much faster downloads from many sites**: on servers that use HTTP/2 (GitHub, most CDNs, Cloudflare-hosted sites), all of a download's connections used to share one connection, so it was no faster than a browser. Each connection is now really separate: a 57 MB file from GitHub took 12–16 s instead of 75 s in our test.
+- No more stall at the start of big downloads: Windows used to fill the new file with zeros up to where each connection starts writing (about 1.7 s for a 4 GB file on a fast SSD, much longer on a hard drive, and twice the disk writes). Files are now created without that, and are ordinary files once complete.
+- Received data is written in bigger pieces (every 256 KB or 150 ms) instead of one small write per network packet, without holding up other downloads while the disk is busy.
+- When one connection lags at the end of a download, a free connection now takes over half of what it has left, so the last part no longer holds everything up.
+- Fixed: ByteRush couldn't start on PCs without a usable graphics driver for Vulkan, such as virtual machines, some remote desktop sessions and older graphics cards. It now uses Direct3D 12 there, including Windows' built-in software renderer, and if a renderer still fails to start, ByteRush tries the next one by itself instead of closing. `BYTERUSH_SOFTWARE=1` forces the software renderer (for broken graphics drivers).
+
 ## 0.2.0 (2026-11-30)
 
 **Status bar**
