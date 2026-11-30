@@ -423,6 +423,17 @@ mod imp {
             SETTINGS_GEN.fetch_add(1, Ordering::Relaxed);
         }
         const SIZE_MINIMIZED: usize = 1;
+        if msg == WM_SIZE && wparam == SIZE_MINIMIZED {
+            // Minimized or moved to the tray (which minimizes too): nothing is drawn now, so
+            // let Windows page the idle memory out. It comes back when the window is opened.
+            // After a moment, so the last frame and the tray switch are done first.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if is_minimized() {
+                    trim_memory();
+                }
+            });
+        }
         if msg == WM_SIZE && wparam != SIZE_MINIMIZED && IN_TRAY.load(Ordering::Relaxed) {
             // Restored while ByteRush thinks it is in the tray, by something else: undoing Show
             // Desktop (Win+D), Task Manager, window tools. It would stay without a taskbar button
@@ -607,6 +618,19 @@ mod imp {
     }
 
     /// Whether ByteRush's window is the active (foreground) window.
+    /// Asks Windows to page out this process's idle memory (the working set). Task Manager's
+    /// "Memory" drops; pages fault back in when used.
+    pub fn trim_memory() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+        }
+        unsafe {
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+
     pub fn is_foreground() -> bool {
         #[link(name = "user32")]
         extern "system" {
@@ -653,6 +677,7 @@ mod imp {
         None
     }
     pub fn on_clipboard_change(_: impl Fn() + Send + Sync + 'static) {}
+    pub fn trim_memory() {}
     pub fn is_foreground() -> bool {
         true
     }

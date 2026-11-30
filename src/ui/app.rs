@@ -14,6 +14,10 @@ use egui::{pos2, vec2, Color32, Context, Frame, Id, Key, LayerId, Margin, Order,
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const SIDEBAR_W: f32 = 228.0;
+/// Sidebar width in narrow windows: icons only.
+pub(crate) const SIDEBAR_NARROW_W: f32 = 64.0;
+/// Below this window width the sidebar folds to icons.
+const NARROW_WINDOW: f32 = 900.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Filter {
@@ -38,6 +42,8 @@ pub(crate) enum SortKey {
 pub(crate) use super::rows::{status_color, RowCache, RowData};
 
 pub(crate) enum Action {
+    /// The keyboard shortcuts list (Ctrl+/).
+    ShowShortcuts,
     Start(Vec<u64>),
     Pause(Vec<u64>),
     Restart(Vec<u64>),
@@ -118,6 +124,14 @@ pub struct App {
     /// The zoom last applied to egui (keyboard zoom changes it; Settings sets it).
     applied_zoom: f32,
     pub(crate) usage_dialog: Option<super::dialogs::UsageDialog>,
+    pub(crate) shortcuts_dialog: Option<super::dialogs::ShortcutsDialog>,
+    /// Ctrl+F: focus the search box on the next frame.
+    pub(crate) focus_search: bool,
+    /// Current sidebar width, and how far it has folded to icons only (0..1).
+    pub(crate) nav_w: f32,
+    pub(crate) nav_narrow: f32,
+    /// Details panel height while its edge is being dragged (saved when released).
+    pub(crate) details_drag: Option<f32>,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -229,6 +243,11 @@ impl App {
             speed_hist_at: 0.0,
             applied_zoom: zoom,
             usage_dialog: None,
+            shortcuts_dialog: None,
+            focus_search: false,
+            nav_w: SIDEBAR_W,
+            nav_narrow: 0.0,
+            details_drag: None,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -391,7 +410,16 @@ impl App {
                             (tr("toast.open").into(), ToastAction::OpenFile(id)),
                             (tr("menu.folder").into(), ToastAction::OpenFolder(id)),
                         ];
-                        self.toasts.push_with(trf("toast.finished", &[("name", &name)]), ToastKind::Success, now, actions);
+                        let many = vec![(tr("toast.show").to_string(), ToastAction::ShowCompleted)];
+                        self.toasts.push_grouped(
+                            "finished",
+                            trf("toast.finished", &[("name", &name)]),
+                            ToastKind::Success,
+                            now,
+                            actions,
+                            |n| trf("toast.finished_n", &[("n", &n)]),
+                            many,
+                        );
                     }
                     if desktop {
                         let buttons = crate::notify::FileButtons { path, open: tr("toast.open").into(), folder: tr("menu.folder").into() };
@@ -481,6 +509,7 @@ impl App {
             || self.refresh_dialog.as_ref().is_some_and(|d| d.open)
             || self.close_dialog.as_ref().is_some_and(|d| d.open)
             || self.usage_dialog.as_ref().is_some_and(|d| d.open)
+            || self.shortcuts_dialog.as_ref().is_some_and(|d| d.open)
     }
 
     fn shortcuts(&mut self, ctx: &Context, cache: &RowCache) {
@@ -488,6 +517,33 @@ impl App {
             return;
         }
         let typing = ctx.wants_keyboard_input();
+        // F1, Ctrl+/ or "?" (when not typing): the shortcuts list. Ctrl+, settings. Ctrl+F search.
+        let (help, settings, find, copy) = ctx.input(|i| {
+            let question = i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
+            (
+                // Ctrl+/ by the key's position too: with Ctrl held, Windows turns "/" into a
+                // control character, so the logical key isn't always Slash.
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. }
+                        if modifiers.command && (*key == Key::Slash || *physical_key == Some(Key::Slash)))
+                }) || i.key_pressed(Key::F1) || (question && !typing),
+                i.modifiers.command && i.key_pressed(Key::Comma),
+                i.modifiers.command && i.key_pressed(Key::F),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)) || (i.modifiers.command && i.key_pressed(Key::C)),
+            )
+        });
+        if help {
+            self.actions.push(Action::ShowShortcuts);
+        }
+        if settings {
+            self.actions.push(Action::OpenSettings);
+        }
+        if find {
+            self.focus_search = true;
+        }
+        if copy && !typing && !self.selected.is_empty() {
+            self.actions.push(Action::CopyLink(self.selected.iter().copied().collect()));
+        }
         let (paste, cmd_n, del, cmd_a, esc, space) = ctx.input(|i| {
             let paste = i.events.iter().find_map(|e| match e {
                 egui::Event::Paste(s) => Some(s.clone()),
@@ -763,6 +819,15 @@ impl App {
                     }
                 }
                 Action::OpenAdd => self.open_add(String::new(), None, Headers::new()),
+                Action::ShowShortcuts => {
+                    if self.shortcuts_dialog.as_ref().is_some_and(|d| d.open) {
+                        if let Some(d) = &mut self.shortcuts_dialog {
+                            d.open = false;
+                        }
+                    } else {
+                        self.shortcuts_dialog = Some(super::dialogs::ShortcutsDialog::new());
+                    }
+                }
                 Action::OpenSettings => {
                     self.settings_dialog = Some(SettingsDialog::new(self.settings.clone()))
                 }
@@ -814,6 +879,12 @@ impl App {
             }
             if !d.open && !d.visible {
                 self.settings_dialog = None;
+            }
+        }
+        if let Some(d) = &mut self.shortcuts_dialog {
+            d.show(ctx, pal);
+            if !d.open && !d.visible {
+                self.shortcuts_dialog = None;
             }
         }
         if let Some(d) = &mut self.usage_dialog {
@@ -892,13 +963,27 @@ fn setup_style(ctx: &Context) {
     ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
     ctx.all_styles_mut(|s| {
         use egui::{FontId, TextStyle};
-        s.spacing.item_spacing = vec2(8.0, 7.0);
+        s.spacing.item_spacing = vec2(8.0, 8.0);
+        // Thin scrollbars that show while the pointer is over the list, like Windows 11's.
+        s.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 8.0,
+            floating_width: 3.0,
+            floating_allocated_width: 0.0,
+            dormant_handle_opacity: 0.0,
+            dormant_background_opacity: 0.0,
+            active_handle_opacity: 0.5,
+            active_background_opacity: 0.0,
+            interact_handle_opacity: 0.8,
+            interact_background_opacity: 0.1,
+            ..egui::style::ScrollStyle::floating()
+        };
         s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.interact_size.y = 28.0;
         s.spacing.slider_width = 220.0;
         s.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
         s.text_styles.insert(TextStyle::Button, FontId::proportional(14.0));
-        s.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
+        s.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
         s.text_styles.insert(TextStyle::Heading, FontId::proportional(20.0));
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
         s.animation_time = 0.18;
@@ -931,6 +1016,11 @@ impl eframe::App for App {
         }
         self.settings = self.engine.settings();
         super::tray::sync_after_done();
+        {
+            let narrow = ctx.screen_rect().width() < NARROW_WINDOW;
+            self.nav_narrow = anim::ease_in_out(anim::bool_anim(ctx, Id::new("nav_narrow"), narrow, 9.0));
+            self.nav_w = egui::lerp(SIDEBAR_W..=SIDEBAR_NARROW_W, self.nav_narrow);
+        }
         // Zoom: Settings → Appearance sets it; Ctrl + / Ctrl - / Ctrl 0 (egui) change it and
         // are remembered.
         if (self.settings.ui_zoom - self.applied_zoom).abs() > 0.001 {
@@ -980,7 +1070,7 @@ impl eframe::App for App {
             .show(ctx, |ui| self.status_bar(ui, &pal, &cache, now));
 
         egui::SidePanel::left("sidebar")
-            .exact_width(SIDEBAR_W)
+            .exact_width(self.nav_w)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::default().fill(pal.sidebar).inner_margin(Margin::symmetric(12, 0)))
@@ -1015,6 +1105,10 @@ impl eframe::App for App {
                 }
                 ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
                 ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
+                ToastAction::ShowCompleted => {
+                    self.filter = Filter::Completed;
+                    self.search.clear();
+                }
                 ToastAction::OpenUpdate => {
                     if self.engine.can_self_update() {
                         self.engine.install_update();

@@ -69,7 +69,7 @@ pub fn focus_ring(painter: &Painter, rect: Rect, radius: f32, pal: &Palette) {
 }
 
 pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool) -> Response {
-    let font = FontId::proportional(13.5);
+    let font = FontId::proportional(14.0);
     let width = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), pal.text)
@@ -193,7 +193,7 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected:
             r.center(),
             Align2::CENTER_CENTER,
             opt,
-            FontId::proportional(13.5),
+            FontId::proportional(14.0),
             lerp_color(idle, pal.on_accent, closeness),
         );
     }
@@ -202,7 +202,7 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected:
 
 /// Pill-shaped toggle chip.
 pub fn chip(ui: &mut Ui, pal: &Palette, id: Id, text: &str, selected: bool) -> Response {
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(12.0);
     let w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal.text).size().x + 24.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w.max(44.0), 28.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
@@ -434,7 +434,7 @@ pub fn paint_graph(
         rect.left_top() + vec2(12.0, 8.0),
         Align2::LEFT_TOP,
         util::format_speed((max / 1.2) as f64),
-        FontId::proportional(10.5),
+        FontId::proportional(11.0),
         pal.text_faint,
     );
 }
@@ -462,7 +462,7 @@ pub fn paint_badge(
     alpha: f32,
     pulse: Option<f32>,
 ) -> Rect {
-    let font = FontId::proportional(11.5);
+    let font = FontId::proportional(12.0);
     let galley = painter.layout_no_wrap(text.to_owned(), font, fade(color, alpha));
     let size = vec2(galley.size().x + 30.0, 22.0);
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 11.0), size);
@@ -683,45 +683,76 @@ pub enum Icon {
 
 /// Draws `icon` centred on `c` inside a `size`-pixel box.
 pub fn paint_icon(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32) {
+    paint_icon_anim(p, c, size, icon, col, 0.0, 0.0);
+}
+
+/// Like `paint_icon`, with each icon's own small motion: `hover` (0..1, e.g. the hover or focus
+/// animation) drives a one-off gesture (the bin's lid lifts, the gear turns, the arrow leaves
+/// the box) and `on` (0..1) a toggle's state. Nothing loops, so a still UI draws no frames.
+/// Reduce motion keeps the icons still. Hovered end states land on whole pixels at the sizes
+/// used, so resting icons stay crisp.
+pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32, hover: f32, on: f32) {
+    let k = if anim::enabled() { anim::ease_out_cubic(hover.clamp(0.0, 1.0)) } else { 0.0 };
+    let on = on.clamp(0.0, 1.0);
     let h = size / 2.0;
     let pt = |x: f32, y: f32| c + vec2(x * h, y * h);
+    // Icon-space point (x, y) turned by `a` radians (clockwise on screen) around (px, py).
+    let rot = |x: f32, y: f32, a: f32, px: f32, py: f32| {
+        let (s, co) = a.sin_cos();
+        let (dx, dy) = (x - px, y - py);
+        pt(px + dx * co - dy * s, py + dx * s + dy * co)
+    };
     let line = Stroke::new(1.6f32, col);
     let thin = Stroke::new(1.0f32, col);
     match icon {
         Icon::Play => {
-            p.add(Shape::convex_polygon(vec![pt(-0.5, -0.8), pt(0.8, 0.0), pt(-0.5, 0.8)], col, Stroke::NONE));
+            // Leans forward a little.
+            let (s, dx) = (1.0 + 0.08 * k, 0.1 * k);
+            p.add(Shape::convex_polygon(vec![pt(-0.5 * s + dx, -0.8 * s), pt(0.8 * s + dx, 0.0), pt(-0.5 * s + dx, 0.8 * s)], col, Stroke::NONE));
         }
         Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(pt(-0.65, -0.75), pt(-0.15, 0.75)), 1.5, col);
-            p.rect_filled(Rect::from_min_max(pt(0.15, -0.75), pt(0.65, 0.75)), 1.5, col);
+            // The bars step apart.
+            let g = 0.15 + 0.08 * k;
+            p.rect_filled(Rect::from_min_max(pt(-0.5 - g, -0.75), pt(-g, 0.75)), 1.5, col);
+            p.rect_filled(Rect::from_min_max(pt(g, -0.75), pt(g + 0.5, 0.75)), 1.5, col);
         }
         Icon::Trash => {
-            p.line_segment([pt(-0.9, -0.55), pt(0.9, -0.55)], line);
-            p.add(Shape::line(vec![pt(-0.3, -0.55), pt(-0.3, -0.85), pt(0.3, -0.85), pt(0.3, -0.55)], line));
+            // The lid lifts and tips open from its left end.
+            let (ly, a) = (-0.14 * k, -0.32 * k);
+            let lid = |x: f32, y: f32| rot(x, y + ly, a, -0.9, -0.55 + ly);
+            p.line_segment([lid(-0.9, -0.55), lid(0.9, -0.55)], line);
+            p.add(Shape::line(vec![lid(-0.3, -0.55), lid(-0.3, -0.85), lid(0.3, -0.85), lid(0.3, -0.55)], line));
             p.add(Shape::closed_line(vec![pt(-0.65, -0.55), pt(-0.5, 0.85), pt(0.5, 0.85), pt(0.65, -0.55)], line));
             p.line_segment([pt(-0.17, -0.25), pt(-0.17, 0.55)], thin);
             p.line_segment([pt(0.17, -0.25), pt(0.17, 0.55)], thin);
         }
         Icon::QueuePlay | Icon::QueueStop => {
-            p.line_segment([pt(-0.9, -0.65), pt(0.9, -0.65)], line);
-            p.line_segment([pt(-0.9, -0.05), pt(0.15, -0.05)], line);
+            // The list lines slide in; the play mark nudges forward, the stop mark settles.
+            let dx = 0.12 * k;
+            p.line_segment([pt(-0.9 + dx, -0.65), pt(0.9, -0.65)], line);
+            p.line_segment([pt(-0.9 + dx * 0.5, -0.05), pt(0.15, -0.05)], line);
             p.line_segment([pt(-0.9, 0.55), pt(0.0, 0.55)], line);
             if icon == Icon::QueuePlay {
-                p.add(Shape::convex_polygon(vec![pt(0.35, 0.1), pt(0.95, 0.5), pt(0.35, 0.9)], col, Stroke::NONE));
+                p.add(Shape::convex_polygon(vec![pt(0.35 + dx, 0.1), pt(0.95 + dx, 0.5), pt(0.35 + dx, 0.9)], col, Stroke::NONE));
             } else {
-                p.rect_filled(Rect::from_min_max(pt(0.32, 0.15), pt(0.92, 0.85)), 1.0, col);
+                let sc = 1.0 - 0.12 * k;
+                p.rect_filled(Rect::from_center_size(pt(0.62, 0.5), vec2(0.6 * h * sc, 0.7 * h * sc)), 1.0, col);
             }
         }
         Icon::Calendar => {
+            // The rings lift as if turning a page, and the marked day moves.
+            let ry = -0.1 * k;
             p.rect_stroke(Rect::from_min_max(pt(-0.85, -0.65), pt(0.85, 0.85)), 2.5, line, StrokeKind::Middle);
             p.line_segment([pt(-0.85, -0.2), pt(0.85, -0.2)], line);
-            p.line_segment([pt(-0.4, -0.95), pt(-0.4, -0.45)], line);
-            p.line_segment([pt(0.4, -0.95), pt(0.4, -0.45)], line);
-            p.circle_filled(pt(0.35, 0.35), h * 0.14, col);
+            p.line_segment([pt(-0.4, -0.95 + ry), pt(-0.4, -0.45 + ry)], line);
+            p.line_segment([pt(0.4, -0.95 + ry), pt(0.4, -0.45 + ry)], line);
+            p.circle_filled(pt(0.35 - 0.7 * k, 0.35), h * 0.14, col);
         }
         Icon::Gear => {
-            for k in 0..8 {
-                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            // An eighth of a turn: lands on the same shape, so it can rest there.
+            let turn = k * std::f32::consts::FRAC_PI_4;
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4 + turn;
                 let d = vec2(a.cos(), a.sin());
                 p.line_segment([c + d * h * 0.6, c + d * h * 0.92], Stroke::new(2.6f32, col));
             }
@@ -729,44 +760,57 @@ pub fn paint_icon(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32) {
             p.circle_stroke(c, h * 0.24, line);
         }
         Icon::Panel => {
+            // The details panel rises on hover and fills in while it's open.
+            let top = 0.2 - 0.15 * k;
             let outer = Rect::from_min_max(pt(-0.9, -0.8), pt(0.9, 0.8));
             p.rect_stroke(outer, 2.5, line, StrokeKind::Middle);
-            p.rect_filled(Rect::from_min_max(pt(-0.9, 0.2), pt(0.9, 0.8)), 2.0, col.gamma_multiply(0.45));
-            p.line_segment([pt(-0.9, 0.2), pt(0.9, 0.2)], line);
+            p.rect_filled(Rect::from_min_max(pt(-0.9, top), pt(0.9, 0.8)), 2.0, col.gamma_multiply(0.45 + 0.35 * on));
+            p.line_segment([pt(-0.9, top), pt(0.9, top)], line);
         }
         Icon::Search => {
-            p.circle_stroke(pt(-0.15, -0.15), h * 0.55, line);
-            p.line_segment([pt(0.27, 0.27), pt(0.85, 0.85)], Stroke::new(2.0f32, col));
+            // The lens leans in.
+            let r = 0.55 + 0.07 * k;
+            let lc = (-0.15 - 0.04 * k, -0.15 - 0.04 * k);
+            p.circle_stroke(pt(lc.0, lc.1), h * r, line);
+            p.line_segment([pt(0.27, 0.27), pt(0.85 + 0.05 * k, 0.85 + 0.05 * k)], Stroke::new(2.0f32, col));
         }
         Icon::Minimize => {
-            p.line_segment([pt(-0.5, 0.0), pt(0.5, 0.0)], thin);
+            p.line_segment([pt(-0.5, 0.2 * k), pt(0.5, 0.2 * k)], thin);
         }
         Icon::OpenFile => {
-            // A box with an arrow leaving its top-right corner.
+            // The arrow heads out of the box.
+            let d = 0.12 * k;
             p.add(Shape::line(vec![pt(0.05, -0.7), pt(-0.7, -0.7), pt(-0.7, 0.7), pt(0.7, 0.7), pt(0.7, -0.05)], line));
-            p.line_segment([pt(-0.1, 0.1), pt(0.72, -0.72)], line);
-            p.add(Shape::line(vec![pt(0.2, -0.74), pt(0.74, -0.74), pt(0.74, -0.2)], line));
+            p.line_segment([pt(-0.1 + d, 0.1 - d), pt(0.72 + d, -0.72 - d)], line);
+            p.add(Shape::line(vec![pt(0.2 + d, -0.74 - d), pt(0.74 + d, -0.74 - d), pt(0.74 + d, 0.2 - d)], line));
         }
         Icon::Folder => {
+            // The tab lifts, opening the folder.
+            let t = -0.14 * k;
             p.add(Shape::closed_line(
-                vec![pt(-0.8, -0.6), pt(-0.22, -0.6), pt(-0.05, -0.38), pt(0.8, -0.38), pt(0.8, 0.65), pt(-0.8, 0.65)],
+                vec![pt(-0.8, -0.6 + t), pt(-0.22, -0.6 + t), pt(-0.05, -0.38 + t * 0.5), pt(0.8, -0.38), pt(0.8, 0.65), pt(-0.8, 0.65)],
                 line,
             ));
         }
-        Icon::Remove => {
-            p.line_segment([pt(-0.5, -0.5), pt(0.5, 0.5)], line);
-            p.line_segment([pt(0.5, -0.5), pt(-0.5, 0.5)], line);
+        Icon::Remove | Icon::Close => {
+            // A quarter turn, which lands on the same cross.
+            let a = k * std::f32::consts::FRAC_PI_2;
+            let s = if icon == Icon::Close { thin } else { line };
+            p.line_segment([rot(-0.5, -0.5, a, 0.0, 0.0), rot(0.5, 0.5, a, 0.0, 0.0)], s);
+            p.line_segment([rot(0.5, -0.5, a, 0.0, 0.0), rot(-0.5, 0.5, a, 0.0, 0.0)], s);
         }
         Icon::Maximize => {
-            p.rect_stroke(Rect::from_min_max(pt(-0.5, -0.5), pt(0.5, 0.5)), 1.0, thin, StrokeKind::Middle);
+            let e = 0.5 + 0.1 * k;
+            p.rect_stroke(Rect::from_min_max(pt(-e, -e), pt(e, e)), 1.0, thin, StrokeKind::Middle);
         }
         Icon::Restore => {
-            p.rect_stroke(Rect::from_min_max(pt(-0.5, -0.25), pt(0.25, 0.5)), 1.0, thin, StrokeKind::Middle);
-            p.add(Shape::line(vec![pt(-0.25, -0.25), pt(-0.25, -0.5), pt(0.5, -0.5), pt(0.5, 0.25), pt(0.25, 0.25)], thin));
-        }
-        Icon::Close => {
-            p.line_segment([pt(-0.5, -0.5), pt(0.5, 0.5)], thin);
-            p.line_segment([pt(0.5, -0.5), pt(-0.5, 0.5)], thin);
+            // The two windows step apart.
+            let d = 0.1 * k;
+            p.rect_stroke(Rect::from_min_max(pt(-0.5 - d, -0.25 + d), pt(0.25 - d, 0.5 + d)), 1.0, thin, StrokeKind::Middle);
+            p.add(Shape::line(
+                vec![pt(-0.25 + d, -0.25 - d), pt(-0.25 + d, -0.5 - d), pt(0.5 + d, -0.5 - d), pt(0.5 + d, 0.25 - d), pt(0.25 + d, 0.25 - d)],
+                thin,
+            ));
         }
     }
 }
@@ -787,7 +831,7 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, en
         painter.rect_filled(bg, 9.0, fill);
     }
     let col = lerp_color(lerp_color(pal.text_dim, pal.text, hover), pal.accent, onf);
-    paint_icon(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)));
+    paint_icon_anim(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)), hover, onf);
     if resp.has_focus() {
         focus_ring(painter, rect.shrink(1.0), 9.0, pal);
     }

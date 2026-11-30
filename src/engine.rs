@@ -390,6 +390,24 @@ impl Engine {
             .collect()
     }
 
+    /// Bytes downloaded per month for the last `n` months, oldest first, ending this month:
+    /// ((year, month), bytes).
+    pub fn usage_months(&self, n: usize) -> Vec<((i32, u32), u64)> {
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        let usage = self.0.usage.lock();
+        (0..n as i32)
+            .rev()
+            .map(|k| {
+                let m0 = today.year() * 12 + today.month0() as i32 - k;
+                let (y, m) = (m0.div_euclid(12), m0.rem_euclid(12) as u32 + 1);
+                let prefix = format!("{y:04}-{m:02}");
+                let total = usage.range(prefix.clone()..).take_while(|(d, _)| d.starts_with(&prefix)).map(|(_, v)| *v).sum();
+                ((y, m), total)
+            })
+            .collect()
+    }
+
     /// Downloads in the list whose link is one of `urls`: (id, file name).
     pub fn existing(&self, urls: &[String]) -> Vec<(u64, String)> {
         self.0

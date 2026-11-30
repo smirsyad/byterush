@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.9 (2026-11-30)
+
+- Every view has its own empty state: Downloading, Completed, Unfinished, each category and queue, and searches with no results (with **Clear search**).
+- The right-click menu keeps every item in place (greyed out when it doesn't apply), shows each item's shortcut, and groups related items.
+- New shortcuts: **Ctrl+F** search, **Ctrl+C** copy link, **Ctrl+,** settings. **F1** (or **?**) shows all keyboard shortcuts.
+- When several downloads finish close together, one notification says "3 downloads finished" with **Show**, instead of a stack.
+- Text sizes follow Windows 11's type scale, and spacing is more even.
+- Better contrast: secondary and faint text, and the green, amber and red status colours, are readable on every theme (WCAG AA), notably on Daylight, Paper and Frost.
+- Narrow windows: below 900 px wide the sidebar folds to icons (names on hover), and the list drops the least important columns first.
+- The details panel can be resized by dragging its top edge (double-click to reset); the speed graph grows with it.
+- Thin scrollbars that appear when you point at a list, like Windows 11's.
+- Download usage page: last 7 days, 30 days or 12 months, with daily or monthly averages, gridlines, an average line, and a card for the bar you point at.
+- Icons respond when you point at them: the bin's lid lifts, the gear turns, the arrow leaves the box, the folder opens, play leans forward, the details-panel icon rises. One short motion each, nothing that keeps running, and none with Reduce motion on.
+- Uses much less memory: about 190 MB instead of 340 MB with the window open (Task Manager), and almost none while minimized or in the tray. On laptops with two graphics chips, ByteRush now uses the integrated one, so the dedicated GPU can stay asleep (better battery life). Fonts are read from disk as needed instead of copied into memory.
+
 ## 0.1.8 (2026-11-30)
 
 - Fixed: ByteRush could crash on start, before its window opened, with some AMD graphics drivers (seen with the November 2026 AMD driver). It no longer touches the OpenGL driver unless it has to.

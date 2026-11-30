@@ -56,8 +56,14 @@ fn columns(width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
         .filter(|p| p.visible)
         .filter_map(|p| COLUMN_DEFS.iter().find(|d| d.0 == p.key).map(|d| (d.0, d.1, p.width)))
         .collect();
-    while !used.is_empty() && used.iter().map(|c| c.2).sum::<f32>() + 30.0 + NAME_MIN_W > width {
-        used.pop();
+    // Too narrow for all of them: drop the least important first (when added, time left,
+    // speed…), keeping progress and status to the last.
+    const DROP_ORDER: [&str; 6] = ["col.added", "col.eta", "col.speed", "col.size", "col.status", "col.progress"];
+    for key in DROP_ORDER {
+        if used.iter().map(|c| c.2).sum::<f32>() + 30.0 + NAME_MIN_W <= width {
+            break;
+        }
+        used.retain(|c| c.0 != key);
     }
     let fixed: f32 = used.iter().map(|c| c.2).sum();
     let name_w = (width - fixed - 30.0).max(NAME_MIN_W);
@@ -405,7 +411,7 @@ impl App {
                     } else {
                         ("—".to_string(), faint)
                     };
-                    paint_text(&painter, at(c, 0.0), Align2::LEFT_CENTER, &s, 13.0, col, c.w - 8.0);
+                    paint_text(&painter, at(c, 0.0), Align2::LEFT_CENTER, &s, 14.0, col, c.w - 8.0);
                 }
                 "col.eta" => {
                     let s = row.eta().map(util::format_eta).unwrap_or_else(|| "—".into());
@@ -472,7 +478,7 @@ impl App {
                 if bh > 0.01 {
                     painter.rect_filled(br, 8.0, fade(pal.accent_soft, bh * a));
                 }
-                widgets::paint_icon(&painter, br.center(), 15.0, icon, fade(lerp_color(pal.text_dim, pal.text, bh), a));
+                widgets::paint_icon_anim(&painter, br.center(), 15.0, icon, fade(lerp_color(pal.text_dim, pal.text, bh), a), bh, 0.0);
                 if act > 0.5 {
                     let b = b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
                     if b.clicked() {
@@ -537,34 +543,44 @@ impl App {
             vec![row.id]
         };
         let completed = row.rec.status == Status::Completed;
-        ui.set_min_width(190.0);
-        if completed {
-            if ui.button(format!("📂  {}", tr("menu.open"))).clicked() {
-                self.actions.push(Action::OpenFile(row.id));
-                ui.close_menu();
+        let running = row.running;
+        ui.set_min_width(250.0);
+        // Items keep their place and grey out when they don't apply, with their shortcut on the
+        // right, so the menu reads the same every time.
+        fn item(ui: &mut Ui, enabled: bool, icon: &str, label: &str, keys: &str) -> bool {
+            let mut b = egui::Button::new(format!("{icon}  {label}"));
+            if !keys.is_empty() {
+                b = b.shortcut_text(keys);
             }
+            ui.add_enabled(enabled, b).clicked()
         }
-        if ui.button(format!("📁  {}", tr("menu.folder"))).clicked() {
+        if item(ui, completed, "📂", tr("menu.open"), "Enter") {
+            self.actions.push(Action::OpenFile(row.id));
+            ui.close_menu();
+        }
+        if item(ui, true, "📁", tr("menu.folder"), "") {
             self.actions.push(Action::OpenFolder(row.id));
             ui.close_menu();
         }
         ui.separator();
-        if !completed && !row.running && ui.button(format!("▶  {}", tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }))).clicked() {
+        if running {
+            if item(ui, true, "⏸", tr("menu.pause"), "Space") {
+                self.actions.push(Action::Pause(ids.clone()));
+                ui.close_menu();
+            }
+        } else if item(ui, !completed, "▶", tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }), "Space") {
             self.actions.push(Action::Start(ids.clone()));
             ui.close_menu();
         }
-        if row.running && ui.button(format!("⏸  {}", tr("menu.pause"))).clicked() {
-            self.actions.push(Action::Pause(ids.clone()));
-            ui.close_menu();
-        }
-        if !completed && !row.running && ui.button(format!("✏  {}", tr("menu.refresh"))).clicked() {
+        if item(ui, !completed && !running, "✏", tr("menu.refresh"), "") {
             self.actions.push(Action::RefreshLink(row.id));
             ui.close_menu();
         }
-        if !row.running && ui.button(format!("🔄  {}", tr("menu.again"))).clicked() {
+        if item(ui, !running, "🔄", tr("menu.again"), "") {
             self.actions.push(Action::Restart(ids.clone()));
             ui.close_menu();
         }
+        ui.separator();
         let queues = self.queues.clone();
         ui.menu_button(format!("☰  {}", tr("menu.move")), |ui| {
             for q in &queues {
@@ -575,17 +591,24 @@ impl App {
                 }
             }
         });
-        if ui.button(format!("🔗  {}", tr("menu.copy"))).clicked() {
+        if item(ui, true, "🔗", tr("menu.copy"), "Ctrl+C") {
             self.actions.push(Action::CopyLink(ids.clone()));
             ui.close_menu();
         }
         ui.separator();
-        if ui.button(format!("✖  {}", tr("menu.remove"))).clicked() {
+        if item(ui, true, "✖", tr("menu.remove"), "Del") {
             self.actions.push(Action::Remove(ids.clone()));
             ui.close_menu();
         }
-        if ui.button(format!("🗑  {}", tr("menu.delete"))).clicked() {
+        let danger = ui.visuals().error_fg_color;
+        let delete = egui::Button::new(egui::RichText::new(format!("🗑  {}", tr("menu.delete"))).color(danger)).shortcut_text("Shift+Del");
+        if ui.add(delete).clicked() {
             self.actions.push(Action::AskDelete(ids, true));
+            ui.close_menu();
+        }
+        ui.separator();
+        if item(ui, true, "⌨", tr("keys.title"), "F1") {
+            self.actions.push(Action::ShowShortcuts);
             ui.close_menu();
         }
     }
@@ -598,7 +621,7 @@ impl App {
             ui.set_height(44.0);
             ui.add_space(12.0);
             let text = if n == 1 { tr("list.finished_one").to_string() } else { trf("list.finished_n", &[("n", &n)]) };
-            ui.label(RichText::new(text).size(13.0).color(pal.text_dim));
+            ui.label(RichText::new(text).size(14.0).color(pal.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 if widgets::button(ui, pal, tr("list.clear"), Kind::Secondary, true).clicked() {
@@ -619,7 +642,7 @@ impl App {
         let t = if anim::enabled() { now } else { 0.0 };
         widgets::paint_logo(&painter, Rect::from_center_size(pos2(card.center().x, card.top() + 50.0), vec2(52.0, 52.0)), t, 0.0);
         painter.text(pos2(card.center().x, card.top() + 96.0), Align2::CENTER_CENTER, tr("ob.title"), FontId::proportional(20.0), pal.text);
-        painter.text(pos2(card.center().x, card.top() + 122.0), Align2::CENTER_CENTER, tr("ob.sub"), FontId::proportional(13.0), pal.text_dim);
+        painter.text(pos2(card.center().x, card.top() + 122.0), Align2::CENTER_CENTER, tr("ob.sub"), FontId::proportional(14.0), pal.text_dim);
 
         let ext = self.engine.extension_seen();
         let mut s = self.settings.clone();
@@ -636,7 +659,7 @@ impl App {
             let mc = pos2(r.left() + 24.0, r.center().y);
             widgets::dot(&painter, mc, 12.0, if done { fade(pal.success, 0.2) } else { pal.accent_soft });
             let mark = if done { "✔".to_string() } else { (k + 1).to_string() };
-            painter.text(mc, Align2::CENTER_CENTER, mark, FontId::proportional(12.5), if done { pal.success } else { pal.accent });
+            painter.text(mc, Align2::CENTER_CENTER, mark, FontId::proportional(12.0), if done { pal.success } else { pal.accent });
             let (title, sub) = match k {
                 0 => (tr("ob.ext"), tr("ob.ext_sub").to_string()),
                 1 => (tr("ob.folder"), s.download_dir.display().to_string()),
@@ -651,11 +674,11 @@ impl App {
             };
             let (tx, text_w) = (r.left() + 48.0, r.width() - 48.0 - ctl_w - 12.0);
             paint_text(&painter, pos2(tx, r.center().y - 9.0), Align2::LEFT_CENTER, title, 14.0, pal.text, text_w);
-            paint_text(&painter, pos2(tx, r.center().y + 10.0), Align2::LEFT_CENTER, &sub, 11.5, pal.text_dim, text_w);
+            paint_text(&painter, pos2(tx, r.center().y + 10.0), Align2::LEFT_CENTER, &sub, 12.0, pal.text_dim, text_w);
             let ctl = Rect::from_min_max(pos2(r.right() - 12.0 - ctl_w, r.top()), pos2(r.right() - 12.0, r.bottom()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| match k {
                 0 if ext => {
-                    ui.label(RichText::new(tr("ob.ext_ok")).size(12.5).color(pal.success));
+                    ui.label(RichText::new(tr("ob.ext_ok")).size(12.0).color(pal.success));
                 }
                 0 => {
                     if widgets::button(ui, pal, tr("ob.ext_get"), Kind::Secondary, true).clicked() {
@@ -713,23 +736,39 @@ impl App {
         let bob = (t * 2.2).sin() as f32 * 4.0;
         let logo = Rect::from_center_size(c + vec2(0.0, bob), vec2(76.0, 76.0));
         widgets::paint_logo(painter, logo, t, 0.0);
-        let (title, sub) = if !self.search.is_empty() {
-            (tr("empty.no_match"), tr("empty.no_match_sub"))
-        } else if self.filter != Filter::All {
-            (tr("empty.nothing"), tr("empty.nothing_sub"))
+        // Each view says what would be there, and offers the one useful next step.
+        let searching = !self.search.trim().is_empty();
+        let (title, sub): (String, &str) = if searching {
+            (trf("empty.search", &[("q", &self.search.trim())]), tr("empty.no_match_sub"))
         } else {
-            (tr("empty.none"), tr("empty.none_sub"))
+            match self.filter {
+                Filter::All => (tr("empty.none").into(), tr("empty.none_sub")),
+                Filter::Active => (tr("empty.active").into(), tr("empty.active_sub")),
+                Filter::Completed => (tr("empty.done").into(), tr("empty.done_sub")),
+                Filter::Unfinished => (tr("empty.unfinished").into(), tr("empty.unfinished_sub")),
+                Filter::Category(cat) => (trf("empty.category", &[("cat", &cat.label())]), tr("empty.category_sub")),
+                Filter::Queue(_) => (tr("empty.queue").into(), tr("empty.queue_sub")),
+            }
         };
-        painter.text(c + vec2(0.0, 72.0), Align2::CENTER_CENTER, title, FontId::proportional(18.0), pal.text);
-        painter.text(c + vec2(0.0, 98.0), Align2::CENTER_CENTER, sub, FontId::proportional(13.0), pal.text_dim);
-        let btn = Rect::from_center_size(c + vec2(0.0, 140.0), vec2(360.0, 36.0));
+        let wrap = rect.width() - 48.0;
+        widgets::paint_text(painter, c + vec2(0.0, 72.0), Align2::CENTER_CENTER, &title, 20.0, pal.text, wrap);
+        widgets::paint_text(painter, c + vec2(0.0, 100.0), Align2::CENTER_CENTER, sub, 14.0, pal.text_dim, wrap);
+        let btn = Rect::from_center_size(c + vec2(0.0, 144.0), vec2(360.0, 36.0));
         let clicked = ui
             .scope_builder(egui::UiBuilder::new().max_rect(btn).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-                widgets::button(ui, pal, &format!("+  {}", tr("empty.add")), Kind::Primary, true).clicked()
+                if searching {
+                    widgets::button(ui, pal, tr("empty.clear_search"), Kind::Secondary, true).clicked()
+                } else {
+                    widgets::button(ui, pal, &format!("+  {}", tr("empty.add")), Kind::Primary, true).clicked()
+                }
             })
             .inner;
         if clicked {
-            self.actions.push(Action::OpenAdd);
+            if searching {
+                self.search.clear();
+            } else {
+                self.actions.push(Action::OpenAdd);
+            }
         }
         if anim_on && anim::awake() {
             // 30 fps is plenty for this gentle loop and keeps an empty, idle app cheap.

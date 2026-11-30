@@ -138,18 +138,39 @@ pub fn trf(key: &str, args: &[(&str, &dyn Display)]) -> String {
 
 /// Installs the default fonts plus Windows' CJK fonts (when present) as fallbacks, so
 /// Chinese/Japanese UI text and file names render. The current language's font comes first.
+///
+/// Font files are memory-mapped, not read: the CJK fonts are 15-20 MB each, and mapped pages
+/// are file-backed (shared, reloadable) instead of ByteRush's private memory. Each file is
+/// mapped once per run and kept, since egui holds on to the bytes.
+fn map_font(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static MAPS: Mutex<Option<HashMap<std::path::PathBuf, &'static [u8]>>> = Mutex::new(None);
+    let mut maps = MAPS.lock().ok()?;
+    let maps = maps.get_or_insert_with(HashMap::new);
+    if let Some(bytes) = maps.get(path) {
+        return Some(bytes);
+    }
+    let file = std::fs::File::open(path).ok()?;
+    // Safety: system font files aren't modified while in use (Windows locks installed fonts).
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    let bytes: &'static [u8] = &**Box::leak(Box::new(map));
+    maps.insert(path.to_path_buf(), bytes);
+    Some(bytes)
+}
+
 pub fn install_fonts(ctx: &egui::Context, lang: Language) {
     use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
     let mut fonts = FontDefinitions::default();
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     // Windows' own UI font first, so the app looks native: Segoe UI Variable (Windows 11),
     // else Segoe UI (Windows 10). egui's bundled fonts stay as fallbacks (symbols, emoji).
-    let ui_font = [("SegUIVar.ttf", 0.0f32), ("segoeui.ttf", 0.0)].iter().find_map(|(file, offset)| {
-        std::fs::read(std::path::Path::new(&dir).join("Fonts").join(file)).ok().map(|bytes| (bytes, *offset))
-    });
+    let ui_font = [("SegUIVar.ttf", 0.0f32), ("segoeui.ttf", 0.0)]
+        .iter()
+        .find_map(|(file, offset)| map_font(&std::path::Path::new(&dir).join("Fonts").join(file)).map(|bytes| (bytes, *offset)));
     if let Some((bytes, offset)) = ui_font {
         let tweak = FontTweak { y_offset_factor: offset, ..Default::default() };
-        fonts.font_data.insert("segoe".into(), std::sync::Arc::new(FontData::from_owned(bytes).tweak(tweak)));
+        fonts.font_data.insert("segoe".into(), std::sync::Arc::new(FontData::from_static(bytes).tweak(tweak)));
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoe".into());
     }
     // (file, downward nudge as a fraction of the font size). Each font's vertical metrics
@@ -158,17 +179,15 @@ pub fn install_fonts(ctx: &egui::Context, lang: Language) {
     let japanese: &[(&str, f32)] = &[("YuGothM.ttc", 0.26), ("meiryo.ttc", 0.08), ("msgothic.ttc", 0.12)];
     let order = if lang == Language::Ja { [japanese, chinese] } else { [chinese, japanese] };
     for (i, candidates) in order.iter().enumerate() {
-        let found = candidates.iter().find_map(|(file, offset)| {
-            std::fs::read(std::path::Path::new(&dir).join("Fonts").join(file))
-                .ok()
-                .map(|bytes| (bytes, *offset))
-        });
+        let found = candidates
+            .iter()
+            .find_map(|(file, offset)| map_font(&std::path::Path::new(&dir).join("Fonts").join(file)).map(|bytes| (bytes, *offset)));
         if let Some((bytes, offset)) = found {
             let name = format!("cjk-{i}");
             let tweak = FontTweak { y_offset_factor: offset, ..Default::default() };
             fonts
                 .font_data
-                .insert(name.clone(), std::sync::Arc::new(FontData::from_owned(bytes).tweak(tweak)));
+                .insert(name.clone(), std::sync::Arc::new(FontData::from_static(bytes).tweak(tweak)));
             for family in [FontFamily::Proportional, FontFamily::Monospace] {
                 fonts.families.entry(family).or_default().push(name.clone());
             }

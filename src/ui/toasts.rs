@@ -19,9 +19,14 @@ pub enum ToastAction {
     OpenFolder(u64),
     /// Open the page of the release the update check found.
     OpenUpdate,
+    /// Show the Completed view (on a grouped "n downloads finished").
+    ShowCompleted,
 }
 
 struct Toast {
+    /// Toasts of one group (e.g. "finished") merge while they are showing.
+    group: Option<&'static str>,
+    count: usize,
     id: u64,
     text: String,
     kind: ToastKind,
@@ -55,12 +60,40 @@ impl Toasts {
     pub fn push_with(&mut self, text: impl Into<String>, kind: ToastKind, now: f64, actions: Vec<(String, ToastAction)>) {
         self.next += 1;
         let life = if actions.is_empty() { LIFE } else { ACTION_LIFE };
-        self.list.push(Toast { id: self.next, text: text.into(), kind, born: now, life, dismissed: None, actions });
+        self.list.push(Toast { id: self.next, text: text.into(), kind, born: now, life, dismissed: None, actions, group: None, count: 1 });
         let live = self.list.iter().filter(|t| t.dismissed.is_none()).count();
         if live > 4 {
             if let Some(t) = self.list.iter_mut().find(|t| t.dismissed.is_none()) {
                 t.dismissed = Some(now);
             }
+        }
+    }
+
+    /// Like `push_with`, but merges into a toast of the same `group` that is still showing
+    /// (shown in the last 6 s): that one then counts the items, says `many(n)`, offers
+    /// `many_actions` and stays a while longer. Several downloads finishing together make one
+    /// "3 downloads finished" instead of a stack.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_grouped(
+        &mut self,
+        group: &'static str,
+        text: impl Into<String>,
+        kind: ToastKind,
+        now: f64,
+        actions: Vec<(String, ToastAction)>,
+        many: impl Fn(usize) -> String,
+        many_actions: Vec<(String, ToastAction)>,
+    ) {
+        if let Some(t) = self.list.iter_mut().find(|t| t.dismissed.is_none() && t.group == Some(group) && now - t.born < 6.0) {
+            t.count += 1;
+            t.text = many(t.count);
+            t.actions = many_actions;
+            t.life = (now - t.born) + ACTION_LIFE;
+            return;
+        }
+        self.push_with(text, kind, now, actions);
+        if let Some(t) = self.list.last_mut() {
+            t.group = Some(group);
         }
     }
 
@@ -107,7 +140,7 @@ impl Toasts {
             if live {
                 let mut bx = rect.right() - 14.0;
                 for (label, _) in t.actions.iter().rev() {
-                    let w = painter.layout_no_wrap(label.clone(), FontId::proportional(12.5), pal.text).size().x + 24.0;
+                    let w = painter.layout_no_wrap(label.clone(), FontId::proportional(12.0), pal.text).size().x + 24.0;
                     button_rects.push(Rect::from_min_size(pos2(bx - w, rect.bottom() - 40.0), vec2(w, 28.0)));
                     bx -= w + 8.0;
                 }
@@ -156,14 +189,14 @@ impl Toasts {
             let ic = pos2(rect.left() + 28.0, text_y);
             super::widgets::dot(&painter, ic, 15.0, fade(col, 0.18 * alpha));
             painter.text(ic, Align2::CENTER_CENTER, icon, FontId::proportional(14.0), fade(col, alpha));
-            paint_text(&painter, pos2(rect.left() + 54.0, text_y), Align2::LEFT_CENTER, &t.text, 13.0, fade(pal.text, alpha), W - 70.0);
+            paint_text(&painter, pos2(rect.left() + 54.0, text_y), Align2::LEFT_CENTER, &t.text, 14.0, fade(pal.text, alpha), W - 70.0);
 
             for (i, (label, _)) in t.actions.iter().enumerate() {
                 let Some(br) = button_rects.get(i) else { continue };
                 let hover = anim::bool_anim(ctx, Id::new(("toast_btn_h", t.id, i)), ctx.pointer_hover_pos().is_some_and(|p| br.contains(p)), 18.0);
                 let fill = lerp_color(pal.surface2, lerp_color(pal.surface2, col, 0.25), hover);
                 painter.rect_filled(*br, 8.0, fade(fill, alpha));
-                painter.text(br.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), fade(lerp_color(pal.text_dim, pal.text, hover), alpha));
+                painter.text(br.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.0), fade(lerp_color(pal.text_dim, pal.text, hover), alpha));
             }
 
             if t.dismissed.is_none() {
@@ -172,5 +205,30 @@ impl Toasts {
                 painter.rect_filled(bar, 1.0, fade(col, 0.6 * alpha));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(t: &Toasts) -> Vec<(String, usize)> {
+        t.list.iter().filter(|x| x.dismissed.is_none()).map(|x| (x.text.clone(), x.actions.len())).collect()
+    }
+
+    #[test]
+    fn finished_toasts_merge_while_showing() {
+        let mut t = Toasts::default();
+        let one = vec![("Open".to_string(), ToastAction::OpenFile(1)), ("Folder".to_string(), ToastAction::OpenFolder(1))];
+        let many = || vec![("Show".to_string(), ToastAction::ShowCompleted)];
+        let n = |n: usize| format!("{n} downloads finished");
+        t.push_grouped("finished", "Finished: a.zip", ToastKind::Success, 0.0, one.clone(), n, many());
+        assert_eq!(live(&t), vec![("Finished: a.zip".to_string(), 2)]);
+        t.push_grouped("finished", "Finished: b.zip", ToastKind::Success, 2.0, one.clone(), n, many());
+        t.push_grouped("finished", "Finished: c.zip", ToastKind::Success, 4.0, one.clone(), n, many());
+        assert_eq!(live(&t), vec![("3 downloads finished".to_string(), 1)]);
+        // Much later: a new toast of its own.
+        t.push_grouped("finished", "Finished: d.zip", ToastKind::Success, 60.0, one, n, many());
+        assert_eq!(live(&t).last().unwrap().0, "Finished: d.zip");
     }
 }

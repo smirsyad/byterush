@@ -1,7 +1,7 @@
 //! Top bar (brand, actions, search, window controls in compact mode) and status bar.
 
 use super::anim::{self, fade, lerp_color, mix};
-use super::app::{Action, App, RowCache, RowData, SIDEBAR_W};
+use super::app::{Action, App, RowCache, RowData};
 use super::theme::Palette;
 use super::widgets::{self, icon_button, paint_icon, Icon};
 use crate::engine::IntegrationState;
@@ -36,22 +36,30 @@ impl App {
         }
 
         // Brand zone, aligned with the sidebar below it.
-        let brand = Rect::from_min_max(bar.min, pos2(bar.left() + SIDEBAR_W, bar.bottom()));
+        let brand = Rect::from_min_max(bar.min, pos2(bar.left() + self.nav_w, bar.bottom()));
+        // Narrow window: the brand folds to the logo, like the sidebar below it.
+        let wide = 1.0 - self.nav_narrow;
         {
-            let p = ui.painter();
+            let p = &ui.painter().with_clip_rect(brand.intersect(ui.clip_rect()));
             p.rect_filled(brand, 0.0, pal.sidebar);
             p.vline(brand.right(), bar.y_range(), Stroke::new(1.0f32, pal.border));
             p.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0f32, pal.border));
             let active = cache.any_running;
             let act = anim::bool_anim(&ctx, Id::new("brand_act"), active, 4.0);
             let logo = Rect::from_center_size(pos2(brand.left() + 30.0, brand.center().y), vec2(28.0, 28.0));
-            self.brand_sparkline(&ctx, p, brand, pal, cache, now);
+            if wide > 0.01 {
+                self.brand_sparkline(&ctx, p, brand, pal, cache, now);
+            }
             let tint = self.rush_tint(now);
             widgets::paint_logo_tinted(p, logo, now, act, tint);
             // Wordmark above, a small status line below.
             let text_x = logo.right() + 10.0;
-            let wm = widgets::paint_wordmark_tinted(p, pos2(text_x, brand.center().y - 19.0), 16.5, pal.text, tint);
-            self.brand_status(&ctx, p, pos2(text_x, brand.center().y + 9.0), brand.right() - 12.0 - text_x, pal, cache, now);
+            let mut text_p = p.clone();
+            text_p.multiply_opacity(wide);
+            let wm = widgets::paint_wordmark_tinted(&text_p, pos2(text_x, brand.center().y - 19.0), 16.5, pal.text, tint);
+            if wide > 0.01 {
+                self.brand_status(&ctx, &text_p, pos2(text_x, brand.center().y + 9.0), brand.right() - 12.0 - text_x, pal, cache, now);
+            }
             // Easter egg: clicking the logo or wordmark starts a "Cycle Rush". Click-only, so
             // dragging the window by this area still works.
             let hit = Rect::from_min_max(logo.min - vec2(4.0, 4.0), pos2(wm.right() + 4.0, logo.max.y + 4.0));
@@ -59,7 +67,7 @@ impl App {
                 self.start_rush(now);
             }
             // The status line opens the usage page (registered last, so it wins over the logo's).
-            let usage_hit = Rect::from_min_size(pos2(text_x - 2.0, brand.center().y + 1.0), vec2(brand.right() - 10.0 - text_x, 17.0));
+            let usage_hit = Rect::from_min_size(pos2(text_x - 2.0, brand.center().y + 1.0), vec2((brand.right() - 10.0 - text_x).max(0.0), 17.0));
             let r = ui
                 .interact(usage_hit, Id::new("brand_usage"), Sense::CLICK)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -172,16 +180,19 @@ impl App {
             Stroke::new(1.0 + f * 0.5, lerp_color(pal.border, pal.accent, f)),
             StrokeKind::Inside,
         );
-        paint_icon(painter, pos2(rect.left() + 18.0, rect.center().y), 13.0, Icon::Search, lerp_color(pal.text_faint, pal.accent, f));
+        widgets::paint_icon_anim(painter, pos2(rect.left() + 18.0, rect.center().y), 13.0, Icon::Search, lerp_color(pal.text_faint, pal.accent, f), f, 0.0);
         // A field exactly one text row tall, centred on the icon's line, so the text and
         // placeholder share the icon's centre in every language and font.
-        let font = FontId::proportional(13.5);
+        let font = FontId::proportional(14.0);
         let row_h = ui.fonts(|f| f.row_height(&font));
         let (left, right) = (rect.left() + 32.0, rect.right() - 30.0);
         let edit_rect = Rect::from_min_max(
             pos2(left, rect.center().y - row_h / 2.0),
             pos2(right, rect.center().y + row_h / 2.0),
         );
+        if std::mem::take(&mut self.focus_search) {
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
         ui.put(
             edit_rect,
             TextEdit::singleline(&mut self.search)
@@ -281,13 +292,13 @@ impl App {
         if live > 0.01 {
             let speed = anim::smooth_live(ctx, Id::new("total_speed"), cache.total_speed as f32, 4.0);
             let text = trf("tray.tip_active", &[("n", &active), ("speed", &util::format_speed(speed as f64))]);
-            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 11.5, fade(col, live), max_w);
+            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, live), max_w);
         }
         if live < 0.99 {
             let (today, month) = self.engine.usage();
             let idle = 1.0 - live;
             if month == 0 {
-                widgets::paint_text(p, at, Align2::LEFT_CENTER, tr("brand.ready"), 11.5, fade(col, idle), max_w);
+                widgets::paint_text(p, at, Align2::LEFT_CENTER, tr("brand.ready"), 12.0, fade(col, idle), max_w);
                 return;
             }
             // Alternates only while ByteRush is in front: nobody reads it otherwise, and each
@@ -302,7 +313,7 @@ impl App {
             } else {
                 trf("brand.month", &[("size", &util::format_size(month))])
             };
-            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 11.5, fade(col, idle * a), max_w);
+            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, idle * a), max_w);
             if front {
                 if a < 1.0 {
                     anim::request_after(ctx, 1.0 / 30.0);
@@ -376,7 +387,7 @@ impl App {
             let ppp = ctx.pixels_per_point();
             let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
             let center = egui::pos2(snap(rect.center().x), snap(rect.center().y));
-            paint_icon(painter, center, 20.0, icon, col);
+            widgets::paint_icon_anim(painter, center, 20.0, icon, col, hover, 0.0);
             if resp.has_focus() {
                 widgets::focus_ring(painter, rect.shrink(4.0), 4.0, pal);
             }
@@ -453,7 +464,7 @@ impl App {
         let rect = ui.max_rect();
         ui.allocate_rect(rect, Sense::hover());
         let painter = ui.painter().clone();
-        let font = FontId::proportional(12.5);
+        let font = FontId::proportional(12.0);
         let text_h = ctx.fonts(|f| f.row_height(&font));
         let top = (rect.center().y - text_h / 2.0).round();
         let mid = top + text_h * 0.55;
@@ -501,7 +512,7 @@ impl App {
 /// The primary "Add" pill: plus icon and label, with hover glow and press feedback.
 fn add_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     let label = tr("tb.add");
-    let font = FontId::proportional(13.5);
+    let font = FontId::proportional(14.0);
     let text_w = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), pal.on_accent).size().x;
     let (_, rect) = ui.allocate_space(vec2(text_w + 46.0, 34.0));
     let id = Id::new("tb_add");

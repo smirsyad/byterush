@@ -73,6 +73,25 @@ fn luminance(c: Color32) -> f32 {
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
 
+/// WCAG contrast ratio of two colours (1..21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `c`, moved towards white (dark themes) or black (light themes) just enough to reach
+/// `target` contrast against every one of `bgs`. Colours that already pass are unchanged.
+fn ensure_contrast(c: Color32, bgs: &[Color32], target: f32, dark: bool) -> Color32 {
+    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
+    for i in 0..=50 {
+        let x = lerp_color(c, toward, i as f32 / 50.0);
+        if bgs.iter().all(|b| contrast(x, *b) >= target) {
+            return x;
+        }
+    }
+    toward
+}
+
 fn white_contrast(c: Color32) -> f32 {
     1.05 / (luminance(c) + 0.05)
 }
@@ -165,6 +184,10 @@ impl Palette {
         let b = base(id);
         let (bg, surface, text) = (rgb(b.bg), rgb(b.surface), rgb(b.text));
         let contrast = id == ThemeId::Contrast;
+        // Text and status colours must stay readable on every surface they're drawn on:
+        // secondary text 5.5:1, faint text and status colours 4.5:1 (WCAG AA for small text).
+        let backs = [bg, rgb(b.sidebar), surface, rgb(b.surface2)];
+        let fit = |c: Color32, target: f32| ensure_contrast(c, &backs, target, b.dark);
         Self {
             bg,
             sidebar: rgb(b.sidebar),
@@ -173,14 +196,14 @@ impl Palette {
             input: rgb(b.input),
             border: rgb(b.border),
             text,
-            text_dim: rgb(b.dim),
-            text_faint: rgb(b.faint),
+            text_dim: fit(rgb(b.dim), 5.5),
+            text_faint: fit(rgb(b.faint), 4.5),
             accent,
             accent_soft: lerp_color(surface, accent, if b.dark { 0.22 } else { 0.14 }),
             on_accent: Color32::WHITE,
-            success: if b.dark { rgb(0x22C55E) } else { rgb(0x16A34A) },
-            warning: if b.dark { rgb(0xEAB308) } else { rgb(0xCA8A04) },
-            danger: if b.dark { rgb(0xEF4444) } else { rgb(0xDC2626) },
+            success: fit(if b.dark { rgb(0x22C55E) } else { rgb(0x16A34A) }, 4.5),
+            warning: fit(if b.dark { rgb(0xEAB308) } else { rgb(0xCA8A04) }, 4.5),
+            danger: fit(if b.dark { rgb(0xEF4444) } else { rgb(0xDC2626) }, 4.5),
             row_hover: lerp_color(bg, text, if contrast { 0.12 } else if b.dark { 0.05 } else { 0.04 }),
             row_sel: lerp_color(bg, accent, if contrast { 0.3 } else if b.dark { 0.16 } else { 0.13 }),
             track: rgb(b.track),
@@ -279,4 +302,33 @@ pub fn apply(ctx: &Context, p: &Palette) {
 
     w.open = w.hovered;
     ctx.set_visuals(v);
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_is_readable() {
+        let themes = [
+            ThemeId::Graphite, ThemeId::Midnight, ThemeId::Abyss, ThemeId::Ember, ThemeId::Contrast,
+            ThemeId::Daylight, ThemeId::Paper, ThemeId::Frost,
+        ];
+        for id in themes {
+            let p = Palette::for_theme(id, ACCENTS[0].1, true);
+            for (name, bg) in [("bg", p.bg), ("sidebar", p.sidebar), ("surface", p.surface), ("surface2", p.surface2)] {
+                for (what, c, min) in [
+                    ("text", p.text, 7.0),
+                    ("text_dim", p.text_dim, 5.5),
+                    ("text_faint", p.text_faint, 4.5),
+                    ("success", p.success, 4.5),
+                    ("warning", p.warning, 4.5),
+                    ("danger", p.danger, 4.5),
+                ] {
+                    let r = contrast(c, bg);
+                    assert!(r >= min - 0.01, "{id:?}: {what} on {name} is {r:.2}:1, needs {min}:1");
+                }
+            }
+        }
+    }
 }

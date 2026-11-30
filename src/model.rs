@@ -344,6 +344,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// Interface zoom (Ctrl + / Ctrl - / Ctrl 0), 1.0 = 100%.
     pub ui_zoom: f32,
+    /// Height of the details panel (drag its top edge).
+    pub details_h: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -397,6 +399,7 @@ impl Default for Settings {
             sort_by_type: false,
             check_updates: true,
             ui_zoom: 1.0,
+            details_h: 246.0,
         }
     }
 }

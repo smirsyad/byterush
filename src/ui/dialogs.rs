@@ -63,7 +63,7 @@ pub fn modal(
                 .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
                     ui.set_width(width);
-                    ui.label(RichText::new(title).size(19.0).color(pal.text));
+                    ui.label(RichText::new(title).size(20.0).color(pal.text));
                     ui.add_space(10.0);
                     if !open {
                         ui.disable();
@@ -86,7 +86,7 @@ fn field_label(ui: &mut Ui, pal: &Palette, text: &str) {
 }
 
 fn help(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.label(RichText::new(text).size(11.5).color(pal.text_faint));
+    ui.label(RichText::new(text).size(12.0).color(pal.text_faint));
 }
 
 const REPO_URL: &str = "https://github.com/smirsyad/byterush";
@@ -105,7 +105,7 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine, changelo
             ui.add_space(5.0);
             ui.label(RichText::new("ByteRush").size(20.0).color(pal.text));
             let version = trf("about.version", &[("v", &env!("CARGO_PKG_VERSION"))]);
-            ui.label(RichText::new(version).size(12.5).color(pal.text_dim));
+            ui.label(RichText::new(version).size(12.0).color(pal.text_dim));
         });
     });
     ui.add_space(10.0);
@@ -140,7 +140,7 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine, changelo
             UpdateState::Downloading => tr("upd.downloading").to_string(),
             UpdateState::InstallFailed(e) => trf("upd.install_failed", &[("error", e)]),
         };
-        ui.label(RichText::new(text).size(12.5).color(pal.text_dim));
+        ui.label(RichText::new(text).size(12.0).color(pal.text_dim));
     });
     toggle_row(ui, pal, tr("upd.auto"), tr("upd.auto_sub"), &mut s.check_updates);
     ui.add_space(6.0);
@@ -219,7 +219,7 @@ fn toggle_row(ui: &mut Ui, pal: &Palette, title: &str, sub: &str, value: &mut bo
         ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new(title).color(pal.text));
-            ui.label(RichText::new(sub).size(11.5).color(pal.text_dim));
+            ui.label(RichText::new(sub).size(12.0).color(pal.text_dim));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0); // clear of the scroll bar
@@ -430,7 +430,7 @@ impl AddDialog {
                 });
             }
             if self.headers.iter().any(|(k, _)| k == "cookie") {
-                ui.label(RichText::new(format!("🍪  {}", tr("add.session"))).size(11.5).color(pal.text_dim));
+                ui.label(RichText::new(format!("🍪  {}", tr("add.session"))).size(12.0).color(pal.text_dim));
             }
             ui.add_space(4.0);
 
@@ -442,7 +442,7 @@ impl AddDialog {
                 field_label(ui, pal, tr("add.checksum"));
                 ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint")));
                 if !self.checksum.trim().is_empty() && util::parse_checksum(&self.checksum).is_none() {
-                    ui.label(RichText::new(tr("add.checksum_bad")).size(11.5).color(pal.danger));
+                    ui.label(RichText::new(tr("add.checksum_bad")).size(12.0).color(pal.danger));
                 }
             }
             field_label(ui, pal, tr("add.save_to"));
@@ -466,7 +466,7 @@ impl AddDialog {
                 None => None,
             };
             if let Some(hint) = hint {
-                ui.label(RichText::new(hint).size(11.5).color(pal.text_dim));
+                ui.label(RichText::new(hint).size(12.0).color(pal.text_dim));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -539,11 +539,11 @@ impl AddDialog {
         let maxw = rect.width() - 72.0;
         match key {
             0 => {
-                paint_text(&painter, left, Align2::LEFT_CENTER, tr("add.card_hint"), 12.5, fade(pal.text_faint, a), rect.width() - 32.0);
+                paint_text(&painter, left, Align2::LEFT_CENTER, tr("add.card_hint"), 12.0, fade(pal.text_faint, a), rect.width() - 32.0);
             }
             1 => {
                 widgets::paint_spinner(&painter, pos2(rect.left() + 30.0, rect.center().y), 10.0, pal.accent, now);
-                paint_text(&painter, pos2(tx, rect.center().y + dy), Align2::LEFT_CENTER, tr("add.fetching"), 13.0, fade(pal.text_dim, a), maxw);
+                paint_text(&painter, pos2(tx, rect.center().y + dy), Align2::LEFT_CENTER, tr("add.fetching"), 14.0, fade(pal.text_dim, a), maxw);
                 ui.ctx().request_repaint();
             }
             2 => {
@@ -551,7 +551,7 @@ impl AddDialog {
                     let name = info.file_name.clone().unwrap_or_else(|| "download".into());
                     let cat = Category::from_file_name(&name);
                     widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, cat.icon(), theme::category_color(cat), a);
-                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &name, 13.5, fade(pal.text, a), maxw);
+                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &name, 14.0, fade(pal.text, a), maxw);
                     let size = info.size.map(util::format_size).unwrap_or_else(|| tr("add.unknown_size").into());
                     let sr = paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, &size, 12.0, fade(pal.text_dim, a), 140.0);
                     let (txt, col) = if info.resumable {
@@ -565,15 +565,15 @@ impl AddDialog {
             3 => {
                 if let ProbeState::Done(_, Err(e)) = probe {
                     widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, "⚠", pal.danger, a);
-                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, tr("add.cant_read"), 13.0, fade(pal.text, a), maxw);
-                    paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, e, 11.5, fade(pal.danger, a), maxw);
+                    paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, tr("add.cant_read"), 14.0, fade(pal.text, a), maxw);
+                    paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, e, 12.0, fade(pal.danger, a), maxw);
                 }
             }
             _ => {
                 widgets::icon_disc(&painter, pos2(rect.left() + 30.0, rect.center().y), 17.0, "🔗", pal.accent, a);
-                paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &trf("add.links_ready", &[("n", &urls.len())]), 13.5, fade(pal.text, a), maxw);
+                paint_text(&painter, pos2(tx, rect.center().y - 9.0 + dy), Align2::LEFT_CENTER, &trf("add.links_ready", &[("n", &urls.len())]), 14.0, fade(pal.text, a), maxw);
                 let names: Vec<String> = urls.iter().take(3).filter_map(|u| util::filename_from_url(u)).collect();
-                paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, &names.join(", "), 11.5, fade(pal.text_dim, a), maxw);
+                paint_text(&painter, pos2(tx, rect.center().y + 11.0 + dy), Align2::LEFT_CENTER, &names.join(", "), 12.0, fade(pal.text_dim, a), maxw);
             }
         }
     }
@@ -832,7 +832,7 @@ impl SettingsDialog {
                 self.s.ui_zoom = pct / 100.0;
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(tr("set.zoom_keys")).size(11.5).color(pal.text_faint));
+            ui.label(RichText::new(tr("set.zoom_keys")).size(12.0).color(pal.text_faint));
         });
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
@@ -928,7 +928,7 @@ fn theme_card(ui: &mut Ui, pal: &Palette, id: ThemeId, selected: bool, accent: C
         StrokeKind::Outside,
     );
     let label_col = lerp_color(pal.text_dim, pal.text, sel.max(hover));
-    let lr = paint_text(painter, pos2(card.center().x, preview.bottom() + 15.0), Align2::CENTER_CENTER, id.label(), 12.5, label_col, card.width() - 24.0);
+    let lr = paint_text(painter, pos2(card.center().x, preview.bottom() + 15.0), Align2::CENTER_CENTER, id.label(), 12.0, label_col, card.width() - 24.0);
     if sel > 0.01 {
         let c = pos2(lr.left() - 10.0, lr.center().y);
         widgets::dot(painter, c, 6.0 * sel, pal.accent);
@@ -982,9 +982,9 @@ impl QueueDialog {
                         let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
                         let painter = ui.painter();
                         painter.rect_filled(rect, 8.0, lerp_color(fade(pal.row_hover, h * 1.6), pal.accent_soft, sel));
-                        paint_text(painter, pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, q.display_name(), 13.5, lerp_color(pal.text_dim, pal.text, sel.max(h)), 120.0);
+                        paint_text(painter, pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, q.display_name(), 14.0, lerp_color(pal.text_dim, pal.text, sel.max(h)), 120.0);
                         let count = counts.get(&q.id).copied().unwrap_or(0);
-                        paint_text(painter, pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, &count.to_string(), 11.5, pal.text_faint, 30.0);
+                        paint_text(painter, pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, &count.to_string(), 12.0, pal.text_faint, 30.0);
                         if q.active {
                             widgets::dot(painter, pos2(rect.right() - 34.0, rect.center().y), 3.5, pal.success);
                         } else if q.schedule.enabled {
@@ -1211,7 +1211,7 @@ impl RefreshDialog {
                 _ => (String::new(), pal.text_dim),
             };
             if !msg.is_empty() {
-                ui.label(RichText::new(msg).size(12.5).color(col));
+                ui.label(RichText::new(msg).size(12.0).color(col));
             }
             ui.add_space(12.0);
             let url = self.url.trim().to_string();
@@ -1276,7 +1276,7 @@ impl CloseDialog {
             if active_downloads > 0 {
                 ui.add_space(4.0);
                 let text = if active_downloads == 1 { tr("close.active_one").to_string() } else { trf("close.active", &[("n", &active_downloads)]) };
-                ui.label(RichText::new(text).size(12.5).color(pal.warning));
+                ui.label(RichText::new(text).size(12.0).color(pal.warning));
             }
             ui.add_space(10.0);
             toggle_row(ui, pal, tr("close.remember"), tr("close.remember_sub"), &mut self.remember);
@@ -1313,81 +1313,166 @@ impl CloseDialog {
 pub struct UsageDialog {
     pub open: bool,
     pub visible: bool,
+    /// 0: last 7 days, 1: last 30 days, 2: last 12 months.
+    range: usize,
+    /// When the chart last (re)started its grow-in.
+    grown_at: Option<f64>,
 }
 
 impl UsageDialog {
     pub fn new() -> Self {
-        Self { open: true, visible: true }
+        Self { open: true, visible: true, range: 1, grown_at: None }
     }
 
     pub fn show(&mut self, ctx: &Context, pal: &Palette, engine: &Engine) {
-        let days = engine.usage_days(30);
+        let now = ctx.input(|i| i.time);
         let (today, month) = engine.usage();
-        let last30: u64 = days.iter().map(|d| d.1).sum();
+        // One bar per day, or per month for the year view: (label for the hover card, short
+        // axis label, bytes).
+        let bars: Vec<(String, String, u64)> = if self.range == 2 {
+            engine
+                .usage_months(12)
+                .into_iter()
+                .map(|((y, m), v)| {
+                    let d = chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap_or_default();
+                    (d.format("%B %Y").to_string(), d.format("%b").to_string(), v)
+                })
+                .collect()
+        } else {
+            let n = if self.range == 0 { 7 } else { 30 };
+            engine
+                .usage_days(n)
+                .into_iter()
+                .map(|(d, v)| (d.format("%a, %b %-d").to_string(), d.format(if n == 7 { "%a" } else { "%b %-d" }).to_string(), v))
+                .collect()
+        };
+        let total: u64 = bars.iter().map(|b| b.2).sum();
+        let avg = total / bars.len().max(1) as u64;
+        let grown_at = *self.grown_at.get_or_insert(now);
         let mut close = false;
-        let out = modal(ctx, pal, Id::new("usage_dialog"), self.open, 560.0, tr("usage.title"), |ui| {
-            // Three totals side by side.
+        let mut range = self.range;
+        let out = modal(ctx, pal, Id::new("usage_dialog"), self.open, 620.0, tr("usage.title"), |ui| {
+            // Range switch.
+            ui.horizontal(|ui| {
+                for (i, key) in ["usage.r7", "usage.r30", "usage.r12"].into_iter().enumerate() {
+                    if widgets::chip(ui, pal, Id::new(("usage_range", i)), tr(key), range == i).clicked() {
+                        range = i;
+                    }
+                }
+            });
+            ui.add_space(12.0);
+
+            // Totals: today, this month, the average and the total of the range shown.
             let gap = 10.0;
-            let w = (ui.available_width() - gap * 2.0) / 3.0;
+            let w = (ui.available_width() - gap * 3.0) / 4.0;
+            let avg_label = if range == 2 { tr("usage.avg_month") } else { tr("usage.avg_day") };
+            let total_label = [tr("usage.r7"), tr("usage.r30"), tr("usage.r12")][range];
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for (label, v) in [(tr("usage.today"), today), (tr("usage.month"), month), (tr("usage.days30"), last30)] {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
+                for (i, (label, v)) in [(tr("usage.today"), today), (tr("usage.month"), month), (avg_label, avg), (total_label, total)].into_iter().enumerate() {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 66.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(r, 10.0, pal.surface2);
                     p.rect_stroke(r, 10.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
-                    paint_text(p, pos2(r.left() + 14.0, r.top() + 18.0), Align2::LEFT_CENTER, label, 12.0, pal.text_dim, w - 28.0);
-                    paint_text(p, pos2(r.left() + 14.0, r.top() + 42.0), Align2::LEFT_CENTER, &util::format_size(v), 19.0, pal.text, w - 28.0);
+                    // A thin accent edge marks the range total.
+                    if i == 3 {
+                        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 10.0), vec2(3.0, r.height() - 20.0)), 2.0, pal.accent);
+                    }
+                    paint_text(p, pos2(r.left() + 14.0, r.top() + 20.0), Align2::LEFT_CENTER, label, 12.0, pal.text_dim, w - 24.0);
+                    paint_text(p, pos2(r.left() + 14.0, r.top() + 45.0), Align2::LEFT_CENTER, &util::format_size(v), 20.0, pal.text, w - 24.0);
                 }
             });
             ui.add_space(14.0);
 
-            // Last 30 days, one bar per day; hover a bar for its date and amount.
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
-            let p = ui.painter();
-            let chart = Rect::from_min_max(pos2(rect.left(), rect.top() + 22.0), pos2(rect.right(), rect.bottom() - 20.0));
-            p.hline(chart.x_range(), chart.bottom() + 0.5, Stroke::new(1.0f32, pal.border));
-            let max = days.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f32;
-            let slot = chart.width() / days.len().max(1) as f32;
-            let hover_x = resp.hover_pos().map(|p| p.x);
+            // The chart: gridlines with sizes, the bars (they grow in when the page opens or the
+            // range changes), a dashed average line, and a card for the bar under the pointer.
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
+            let p = ui.painter().with_clip_rect(rect.expand(4.0));
+            let axis_w = 58.0;
+            let chart = Rect::from_min_max(pos2(rect.left() + axis_w, rect.top() + 8.0), pos2(rect.right(), rect.bottom() - 22.0));
+            let max = bars.iter().map(|b| b.2).max().unwrap_or(0).max(1) as f32;
+            for k in 0..=2 {
+                let f = k as f32 / 2.0;
+                let y = chart.bottom() - f * chart.height();
+                let col = if k == 0 { pal.border } else { fade(pal.border, 0.6) };
+                p.hline(chart.x_range(), y.round() + 0.5, Stroke::new(1.0f32, col));
+                if k > 0 && total > 0 {
+                    paint_text(&p, pos2(rect.left(), y), Align2::LEFT_CENTER, &util::format_size((max * f) as u64), 11.0, pal.text_faint, axis_w - 6.0);
+                }
+            }
+            let n = bars.len().max(1);
+            let slot = chart.width() / n as f32;
+            let hover_x = resp.hover_pos().filter(|h| chart.expand2(vec2(0.0, 20.0)).contains(*h)).map(|h| h.x);
             let mut hovered = None;
-            for (i, (day, v)) in days.iter().enumerate() {
+            let anim_on = anim::enabled();
+            for (i, (_, _, v)) in bars.iter().enumerate() {
                 let x = chart.left() + i as f32 * slot;
                 let on = hover_x.is_some_and(|hx| hx >= x && hx < x + slot);
                 if on {
-                    hovered = Some((*day, *v, x + slot / 2.0));
+                    hovered = Some(i);
+                }
+                if on {
+                    p.rect_filled(Rect::from_min_max(pos2(x + 1.0, chart.top()), pos2(x + slot - 1.0, chart.bottom())), 4.0, fade(pal.row_hover, 1.6));
                 }
                 if *v == 0 {
+                    // An empty day is a small dot on the baseline, so gaps read as "nothing".
+                    p.circle_filled(pos2(x + slot / 2.0, chart.bottom() - 2.0), 1.5, fade(pal.text_faint, 0.6));
                     continue;
                 }
-                let h = (*v as f32 / max * chart.height()).max(2.0);
-                let bar = Rect::from_min_max(pos2(x + slot * 0.18, chart.bottom() - h), pos2(x + slot * 0.82, chart.bottom()));
-                let last = i + 1 == days.len();
-                let col = if on || last { pal.accent } else { fade(pal.accent, 0.55) };
-                p.rect_filled(bar, 3.0, col);
+                // Grow in, left to right, over about half a second.
+                let delay = i as f64 * 0.012;
+                let g = if anim_on { anim::ease_out_cubic(((now - grown_at - delay) / 0.45).clamp(0.0, 1.0) as f32) } else { 1.0 };
+                let h = (*v as f32 / max * chart.height()).max(3.0) * g;
+                let bw = (slot * 0.62).clamp(3.0, 28.0);
+                let cx = x + slot / 2.0;
+                let bar = Rect::from_min_max(pos2(cx - bw / 2.0, chart.bottom() - h), pos2(cx + bw / 2.0, chart.bottom()));
+                let last = i + 1 == bars.len();
+                let col = if on || last { pal.accent } else { lerp_color(pal.accent, pal.surface, 0.35) };
+                let r = (bw / 2.0).min(4.0) as u8;
+                p.rect_filled(bar, egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, col);
             }
-            if last30 == 0 {
-                paint_text(p, chart.center(), Align2::CENTER_CENTER, tr("usage.empty"), 13.0, pal.text_faint, chart.width());
+            if anim_on && now - grown_at < 0.45 + n as f64 * 0.012 {
+                ctx.request_repaint();
             }
-            let date = |d: chrono::NaiveDate| d.format("%b %-d").to_string();
-            if let (Some(first), Some(_)) = (days.first(), days.last()) {
-                paint_text(p, pos2(chart.left(), rect.bottom() - 8.0), Align2::LEFT_CENTER, &date(first.0), 11.5, pal.text_faint, 120.0);
-                paint_text(p, pos2(chart.right(), rect.bottom() - 8.0), Align2::RIGHT_CENTER, tr("usage.today"), 11.5, pal.text_faint, 120.0);
-            }
-            match hovered {
-                Some((day, v, x)) => {
-                    let text = format!("{}  ·  {}", date(day), util::format_size(v));
-                    let x = x.clamp(chart.left() + 70.0, chart.right() - 70.0);
-                    paint_text(p, pos2(x, rect.top() + 8.0), Align2::CENTER_CENTER, &text, 12.0, pal.text, 220.0);
+            // Average: dashed line across the chart.
+            if total > 0 {
+                let y = chart.bottom() - avg as f32 / max * chart.height();
+                let dash = 6.0;
+                let mut x = chart.left();
+                while x < chart.right() {
+                    p.line_segment([pos2(x, y), pos2((x + dash).min(chart.right()), y)], Stroke::new(1.0f32, fade(pal.text_dim, 0.7)));
+                    x += dash * 2.0;
                 }
-                None => {
-                    let peak = format!("{} {}", tr("usage.peak"), util::format_size(max as u64));
-                    paint_text(p, pos2(chart.left(), rect.top() + 8.0), Align2::LEFT_CENTER, &peak, 11.5, pal.text_faint, 240.0);
+            } else {
+                paint_text(&p, chart.center(), Align2::CENTER_CENTER, tr("usage.empty_range"), 14.0, pal.text_faint, chart.width());
+            }
+            // Axis labels: first, middle and last bar (every bar in the 7-day view).
+            let label_at = |i: usize| bars.len() <= 7 || i == 0 || i + 1 == bars.len() || i == bars.len() / 2;
+            for (i, (_, short, _)) in bars.iter().enumerate() {
+                if label_at(i) {
+                    let x = chart.left() + (i as f32 + 0.5) * slot;
+                    let text = if i + 1 == bars.len() && range != 2 { tr("usage.today") } else { short.as_str() };
+                    paint_text(&p, pos2(x, rect.bottom() - 8.0), Align2::CENTER_CENTER, text, 11.0, pal.text_faint, slot.max(60.0));
                 }
             }
-            ui.add_space(8.0);
+            // Hover card.
+            if let Some(i) = hovered {
+                let (long, _, v) = &bars[i];
+                let x = chart.left() + (i as f32 + 0.5) * slot;
+                let title = p.layout_no_wrap(long.clone(), egui::FontId::proportional(12.0), pal.text_dim);
+                let value = p.layout_no_wrap(util::format_size(*v), egui::FontId::proportional(14.0), pal.text);
+                let w = title.size().x.max(value.size().x) + 20.0;
+                let card = Rect::from_min_size(pos2((x - w / 2.0).clamp(chart.left(), chart.right() - w), chart.top()), vec2(w, 44.0));
+                p.rect_filled(card.translate(vec2(0.0, 2.0)), 8.0, fade(pal.shadow, 0.5));
+                p.rect_filled(card, 8.0, pal.surface);
+                p.rect_stroke(card, 8.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
+                p.galley(card.min + vec2(10.0, 6.0), title, pal.text_dim);
+                p.galley(card.min + vec2(10.0, 22.0), value, pal.text);
+            }
+
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("usage.note")).size(11.5).color(pal.text_faint));
+                ui.label(RichText::new(tr("usage.note")).size(12.0).color(pal.text_faint));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::button(ui, pal, tr("set.done"), Kind::Primary, true).clicked() {
                         close = true;
@@ -1395,6 +1480,10 @@ impl UsageDialog {
                 });
             });
         });
+        if range != self.range {
+            self.range = range;
+            self.grown_at = Some(now);
+        }
         self.visible = out.visible;
         if close || close_requested(ctx, self.open, &out) {
             self.open = false;
@@ -1523,5 +1612,66 @@ mod release_notes_tests {
                 (LineKind::Bullet, "code here".to_string()),
             ]
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts (Ctrl+/ or ?)
+// ---------------------------------------------------------------------------
+
+pub struct ShortcutsDialog {
+    pub open: bool,
+    pub visible: bool,
+}
+
+impl ShortcutsDialog {
+    pub fn new() -> Self {
+        Self { open: true, visible: true }
+    }
+
+    pub fn show(&mut self, ctx: &Context, pal: &Palette) {
+        const ROWS: [(&str, &str); 16] = [
+            ("Ctrl+N", "keys.add"),
+            ("Ctrl+V", "keys.paste"),
+            ("Ctrl+F", "keys.search"),
+            ("Ctrl+A", "keys.select_all"),
+            ("↑  ↓  Home  End  PgUp  PgDn", "keys.move"),
+            ("Shift + ↑ ↓", "keys.extend"),
+            ("Enter", "keys.enter"),
+            ("Space", "keys.space"),
+            ("Ctrl+C", "keys.copy"),
+            ("Del", "keys.remove"),
+            ("Shift+Del", "keys.delete"),
+            ("Ctrl+Enter", "keys.start"),
+            ("Ctrl+,", "keys.settings"),
+            ("Ctrl +   Ctrl −   Ctrl 0", "keys.zoom"),
+            ("Esc", "keys.esc"),
+            ("F1   ?", "keys.help"),
+        ];
+        let mut close = false;
+        let out = modal(ctx, pal, Id::new("keys_dialog"), self.open, 560.0, tr("keys.title"), |ui| {
+            egui::Grid::new("keys_grid").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
+                for (keys, what) in ROWS {
+                    egui::Frame::new()
+                        .fill(pal.surface2)
+                        .stroke(Stroke::new(1.0f32, pal.border))
+                        .corner_radius(6.0)
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| ui.label(RichText::new(keys).size(12.0).color(pal.text)));
+                    ui.label(RichText::new(tr(what)).size(14.0).color(pal.text_dim));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::button(ui, pal, tr("set.done"), Kind::Primary, true).clicked() {
+                    close = true;
+                }
+            });
+        });
+        self.visible = out.visible;
+        if close || close_requested(ctx, self.open, &out) {
+            self.open = false;
+        }
     }
 }
