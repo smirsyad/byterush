@@ -398,8 +398,19 @@ impl App {
                         crate::notify::show_with(tr("notif.done").into(), name, Some(buttons));
                     }
                 }
+                Event::ChecksumChecked { name, ok } => {
+                    if ok {
+                        self.toasts.push(trf("toast.checksum_ok", &[("name", &name)]), ToastKind::Success, now);
+                    } else {
+                        self.toasts.push(trf("toast.checksum_bad", &[("name", &name)]), ToastKind::Error, now);
+                        if desktop {
+                            crate::notify::show(tr("notif.checksum_bad").into(), name);
+                        }
+                    }
+                }
                 Event::UpdateAvailable { version } => {
-                    let actions = vec![(tr("upd.get_short").into(), ToastAction::OpenUpdate)];
+                    let label = if self.engine.can_self_update() { tr("upd.now") } else { tr("upd.get_short") };
+                    let actions = vec![(label.into(), ToastAction::OpenUpdate)];
                     self.toasts.push_with(trf("upd.toast", &[("v", &version)]), ToastKind::Info, now, actions);
                 }
                 Event::Failed { name, error } => {
@@ -741,6 +752,7 @@ impl App {
                             start: req.start,
                             size_hint: if single { req.size } else { None },
                             resumable_hint: single && req.resumable,
+                            checksum: if single { req.checksum.clone() } else { None },
                             headers: req.headers.clone(),
                         });
                     }
@@ -918,6 +930,7 @@ impl eframe::App for App {
             super::widgets::set_keyboard_nav(true);
         }
         self.settings = self.engine.settings();
+        super::tray::sync_after_done();
         // Zoom: Settings → Appearance sets it; Ctrl + / Ctrl - / Ctrl 0 (egui) change it and
         // are remembered.
         if (self.settings.ui_zoom - self.applied_zoom).abs() > 0.001 {
@@ -1003,7 +1016,9 @@ impl eframe::App for App {
                 ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
                 ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
                 ToastAction::OpenUpdate => {
-                    if let crate::engine::UpdateState::Available { url, .. } = self.engine.update_state() {
+                    if self.engine.can_self_update() {
+                        self.engine.install_update();
+                    } else if let crate::engine::UpdateState::Available { url, .. } = self.engine.update_state() {
                         let _ = open::that(url);
                     }
                 }

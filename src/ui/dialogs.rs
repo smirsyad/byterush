@@ -1,7 +1,7 @@
 use super::anim::{self, fade, lerp_color};
 use super::theme::{self, Palette};
 use super::widgets::{self, paint_text, Kind};
-use crate::engine::{Engine, IntegrationState, ProbeState, UpdateState};
+use crate::engine::{Engine, IntegrationState, ProbeState, ReleasesState, UpdateState};
 use crate::i18n::{tr, trf, Language};
 use crate::model::*;
 use crate::util;
@@ -94,7 +94,7 @@ const PRIVACY_URL: &str = "https://smirsyad.github.io/byterush/privacy-policy.ht
 const INSPIRATION_URL: &str = "https://github.com/amir1376/ab-download-manager";
 
 /// Settings → About: version, links, license and credits.
-fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine) {
+fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine, changelog: &mut Option<Arc<Mutex<ReleasesState>>>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let (_, logo) = ui.allocate_space(vec2(52.0, 52.0));
@@ -115,10 +115,19 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let state = engine.update_state();
-        if let UpdateState::Available { version, url } = &state {
-            if widgets::button(ui, pal, &trf("upd.get", &[("v", version)]), Kind::Primary, true).clicked() {
+        if let UpdateState::Available { version, url, .. } = &state {
+            if engine.can_self_update() {
+                if widgets::button(ui, pal, tr("upd.now"), Kind::Primary, true).clicked() {
+                    engine.install_update();
+                }
+                if link(ui, pal, tr("upd.notes")).clicked() {
+                    let _ = open::that(url);
+                }
+            } else if widgets::button(ui, pal, &trf("upd.get", &[("v", version)]), Kind::Primary, true).clicked() {
                 let _ = open::that(url);
             }
+        } else if matches!(state, UpdateState::Downloading) {
+            widgets::button(ui, pal, tr("upd.now"), Kind::Primary, false);
         } else if widgets::button(ui, pal, tr("upd.check"), Kind::Secondary, state != UpdateState::Checking).clicked() {
             engine.check_update_now();
         }
@@ -128,6 +137,8 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine) {
             UpdateState::UpToDate => tr("upd.latest").to_string(),
             UpdateState::Available { version, .. } => trf("upd.available", &[("v", version)]),
             UpdateState::Failed => tr("upd.failed").to_string(),
+            UpdateState::Downloading => tr("upd.downloading").to_string(),
+            UpdateState::InstallFailed(e) => trf("upd.install_failed", &[("error", e)]),
         };
         ui.label(RichText::new(text).size(12.5).color(pal.text_dim));
     });
@@ -144,7 +155,21 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine) {
         if widgets::button(ui, pal, tr("about.privacy"), Kind::Secondary, true).clicked() {
             let _ = open::that(PRIVACY_URL);
         }
+        // Changelog: loads the release notes from GitHub on first click, then toggles them.
+        if widgets::button(ui, pal, tr("about.changelog"), Kind::Secondary, true).clicked() {
+            if changelog.is_some() {
+                *changelog = None;
+            } else {
+                let slot = Arc::new(Mutex::new(ReleasesState::Loading));
+                engine.fetch_releases(slot.clone());
+                *changelog = Some(slot);
+            }
+        }
     });
+    if let Some(slot) = changelog {
+        ui.add_space(10.0);
+        release_notes(ui, pal, &slot.lock().clone());
+    }
     ui.add_space(14.0);
     field_label(ui, pal, tr("about.license_title"));
     ui.label(RichText::new(tr("about.license")).color(pal.text));
@@ -233,6 +258,8 @@ pub struct AddRequest {
     /// Sort by type applies: each link's folder follows its file type (`dir` is the folder of
     /// a single link).
     pub sort: Option<Settings>,
+    /// Expected checksum of a single link's file (normalized), if one was given.
+    pub checksum: Option<String>,
 }
 
 pub enum AddResult {
@@ -263,6 +290,7 @@ pub struct AddDialog {
     sort: Option<Settings>,
     /// The links last checked against the list, and the downloads that already have them.
     dups: (String, Vec<(u64, String)>),
+    checksum: String,
 }
 
 fn parse_urls(text: &str) -> Vec<String> {
@@ -293,6 +321,7 @@ impl AddDialog {
             headers,
             sort: s.sort_by_type.then(|| s.clone()),
             dups: (String::new(), Vec::new()),
+            checksum: String::new(),
         }
     }
 
@@ -319,6 +348,7 @@ impl AddDialog {
             resumable,
             headers: self.headers.clone(),
             sort: self.sort.clone(),
+            checksum: if urls.len() == 1 { util::parse_checksum(&self.checksum) } else { None },
         })
     }
 
@@ -409,6 +439,11 @@ impl AddDialog {
                 if ui.add(input(&mut self.name).hint_text(tr("add.save_as_hint"))).changed() {
                     self.name_edited = true;
                 }
+                field_label(ui, pal, tr("add.checksum"));
+                ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint")));
+                if !self.checksum.trim().is_empty() && util::parse_checksum(&self.checksum).is_none() {
+                    ui.label(RichText::new(tr("add.checksum_bad")).size(11.5).color(pal.danger));
+                }
             }
             field_label(ui, pal, tr("add.save_to"));
             ui.horizontal(|ui| {
@@ -451,7 +486,8 @@ impl AddDialog {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can = !urls.is_empty() && !self.dir.trim().is_empty();
+                    let checksum_ok = urls.len() != 1 || self.checksum.trim().is_empty() || util::parse_checksum(&self.checksum).is_some();
+                    let can = !urls.is_empty() && !self.dir.trim().is_empty() && checksum_ok;
                     let submit = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                     if widgets::button(ui, pal, &format!("⬇  {}", tr("add.download")), Kind::Primary, can).clicked() || (submit && can) {
                         result = self.build(&urls, true, &probe);
@@ -553,11 +589,13 @@ pub struct SettingsDialog {
     pub s: Settings,
     tab: usize,
     dir_text: String,
+    /// Settings → About → Changelog, once loaded (or loading).
+    changelog: Option<Arc<Mutex<ReleasesState>>>,
 }
 
 impl SettingsDialog {
     pub fn new(s: Settings) -> Self {
-        Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0 }
+        Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0, changelog: None }
     }
 
     /// Returns true when the dialog asks to close.
@@ -591,7 +629,7 @@ impl SettingsDialog {
                             1 => self.network(ui, pal),
                             2 => self.appearance(ui, pal),
                             3 => self.integration(ui, pal, engine),
-                            _ => about(ui, pal, &mut self.s, engine),
+                            _ => about(ui, pal, &mut self.s, engine, &mut self.changelog),
                         }
                     });
             });
@@ -1361,5 +1399,129 @@ impl UsageDialog {
         if close || close_requested(ctx, self.open, &out) {
             self.open = false;
         }
+    }
+}
+
+/// The changelog in Settings → About: each release's "What's new" part, as plain text.
+fn release_notes(ui: &mut Ui, pal: &Palette, state: &ReleasesState) {
+    let notes = match state {
+        ReleasesState::Loading => {
+            ui.label(RichText::new(tr("about.changelog_loading")).color(pal.text_dim));
+            return;
+        }
+        ReleasesState::Failed => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("about.changelog_failed")).color(pal.text_dim));
+                if link(ui, pal, tr("about.changelog_open")).clicked() {
+                    let _ = open::that(format!("{REPO_URL}/releases"));
+                }
+            });
+            return;
+        }
+        ReleasesState::Done(n) => n,
+    };
+    egui::Frame::new().fill(pal.surface2).stroke(Stroke::new(1.0f32, pal.border)).corner_radius(10.0).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (i, note) in notes.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(12.0);
+            }
+            ui.horizontal(|ui| {
+                let current = note.version == env!("CARGO_PKG_VERSION");
+                ui.label(RichText::new(format!("ByteRush {}", note.version)).size(15.0).color(pal.text));
+                ui.label(RichText::new(&note.date).size(12.0).color(pal.text_faint));
+                if current {
+                    ui.label(RichText::new(tr("about.changelog_current")).size(12.0).color(pal.accent));
+                }
+            });
+            for (kind, text) in release_lines(&note.body) {
+                match kind {
+                    LineKind::Heading => {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(text).size(12.5).strong().color(pal.text));
+                    }
+                    LineKind::Bullet => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new("•").color(pal.text_faint));
+                            ui.label(RichText::new(text).size(12.5).color(pal.text_dim));
+                        });
+                    }
+                    LineKind::Text => {
+                        ui.label(RichText::new(text).size(12.5).color(pal.text_dim));
+                    }
+                }
+            }
+        }
+        ui.add_space(8.0);
+        if link(ui, pal, tr("about.changelog_open")).clicked() {
+            let _ = open::that(format!("{REPO_URL}/releases"));
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+enum LineKind {
+    Heading,
+    Bullet,
+    Text,
+}
+
+/// Release notes (GitHub Markdown) as plain lines: only the "What's new" part when there is
+/// one (the rest is install instructions), without images, links' URLs or emphasis marks.
+fn release_lines(body: &str) -> Vec<(LineKind, String)> {
+    let body = match body.find("## What's new") {
+        Some(i) => &body[i + "## What's new".len()..],
+        None => body,
+    };
+    let plain = |s: &str| -> String {
+        // [text](url) -> text
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(open) = rest.find('[') {
+            match (rest[open..].find("]("), rest[open..].find(')')) {
+                (Some(mid), Some(close)) if mid < close => {
+                    out.push_str(&rest[..open]);
+                    out.push_str(&rest[open + 1..open + mid]);
+                    rest = &rest[open + close + 1..];
+                }
+                _ => break,
+            }
+        }
+        out.push_str(rest);
+        out.replace("**", "").replace('`', "").trim().to_string()
+    };
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("![") && !l.starts_with('>'))
+        .map(|l| {
+            if let Some(h) = l.strip_prefix("### ").or_else(|| l.strip_prefix("## ")) {
+                (LineKind::Heading, plain(h))
+            } else if let Some(b) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                (LineKind::Bullet, plain(b))
+            } else if l.starts_with("**") && l.ends_with("**") && l.len() > 4 {
+                (LineKind::Heading, plain(l))
+            } else {
+                (LineKind::Text, plain(l))
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod release_notes_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_whats_new_as_plain_lines() {
+        let body = "Intro line.\n\n## Install\n\nDownload it.\n\n## What's new\n\n**Downloads**\n- **Refresh link…**: see the [README](https://x/y).\n- `code` here\n\n![shot](https://x/s.png)\n";
+        assert_eq!(
+            release_lines(body),
+            vec![
+                (LineKind::Heading, "Downloads".to_string()),
+                (LineKind::Bullet, "Refresh link…: see the README.".to_string()),
+                (LineKind::Bullet, "code here".to_string()),
+            ]
+        );
     }
 }

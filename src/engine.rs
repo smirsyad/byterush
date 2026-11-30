@@ -35,6 +35,8 @@ pub enum Event {
     SchedulerStopped(String),
     /// The update check found a newer release.
     UpdateAvailable { version: String },
+    /// A finished download was checked against the checksum given for it.
+    ChecksumChecked { name: String, ok: bool },
 }
 
 /// Result of the update check.
@@ -43,10 +45,31 @@ pub enum UpdateState {
     Unknown,
     Checking,
     UpToDate,
-    Available { version: String, url: String },
+    /// `installer` and `sums`: the release's setup exe and checksum file, for "Update now".
+    Available { version: String, url: String, installer: Option<String>, sums: Option<String> },
+    Failed,
+    /// "Update now": downloading and checking the installer.
+    Downloading,
+    InstallFailed(String),
+}
+
+/// One release's notes for the changelog in Settings → About.
+#[derive(Clone, Debug)]
+pub struct ReleaseNote {
+    pub version: String,
+    /// "YYYY-MM-DD"
+    pub date: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum ReleasesState {
+    Loading,
+    Done(Vec<ReleaseNote>),
     Failed,
 }
 
+const RELEASES_LIST_API: &str = "https://api.github.com/repos/smirsyad/byterush/releases?per_page=10";
 const RELEASES_API: &str = "https://api.github.com/repos/smirsyad/byterush/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/smirsyad/byterush/releases/latest";
 
@@ -96,6 +119,8 @@ pub struct AddOptions {
     pub resumable_hint: bool,
     /// Browser session headers (cookie, referer, user-agent) sent with every request.
     pub headers: Headers,
+    /// Expected checksum (from `util::parse_checksum`), checked when the download finishes.
+    pub checksum: Option<String>,
 }
 
 fn with_headers(mut req: reqwest::RequestBuilder, headers: &Headers) -> reqwest::RequestBuilder {
@@ -443,6 +468,90 @@ impl Engine {
         });
     }
 
+    /// Whether "Update now" can install over this copy: an installed copy (the uninstaller sits
+    /// next to the exe) and a release with an installer and checksums. Portable copies open
+    /// the release page instead.
+    pub fn can_self_update(&self) -> bool {
+        let installed = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("unins000.exe").exists()))
+            .unwrap_or(false);
+        installed && matches!(self.update_state(), UpdateState::Available { installer: Some(_), sums: Some(_), .. })
+    }
+
+    /// "Update now": downloads the new installer, checks its SHA-256 against the release's
+    /// checksum file, and runs it silently. The installer asks ByteRush to save and quit, and
+    /// starts the new version when it is done.
+    pub fn install_update(&self) {
+        let UpdateState::Available { installer: Some(installer), sums: Some(sums), .. } = self.update_state() else { return };
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            let inner = &engine.0;
+            let before = std::mem::replace(&mut *inner.update.lock(), UpdateState::Downloading);
+            inner.repaint();
+            let res = async {
+                let path = fetch_installer(&inner.client, &installer, &sums).await?;
+                let all_users = std::env::current_exe()
+                    .map(|e| e.to_string_lossy().to_lowercase().contains("program files"))
+                    .unwrap_or(false);
+                let mode = if all_users { "/ALLUSERS" } else { "/CURRENTUSER" };
+                std::process::Command::new(&path)
+                    .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", mode, "/LAUNCH=1"])
+                    .spawn()
+                    .context("cannot start the installer")?;
+                anyhow::Ok(())
+            }
+            .await;
+            match res {
+                // The installer takes over from here; keep showing "Downloading" until it closes us.
+                Ok(()) => {}
+                Err(e) => {
+                    crate::perf::note(&format!("update: {e:#}"));
+                    *inner.update.lock() = UpdateState::InstallFailed(short_error(&e));
+                    let _ = before;
+                }
+            }
+            inner.repaint();
+        });
+    }
+
+    /// Loads the latest releases' notes from GitHub into `slot` (Settings → About → Changelog).
+    pub fn fetch_releases(&self, slot: Arc<Mutex<ReleasesState>>) {
+        *slot.lock() = ReleasesState::Loading;
+        let inner = self.0.clone();
+        self.0.rt.spawn(async move {
+            let req = inner
+                .client
+                .get(RELEASES_LIST_API)
+                .header("User-Agent", concat!("ByteRush/", env!("CARGO_PKG_VERSION")))
+                .header("Accept", "application/vnd.github+json");
+            let body = match tokio::time::timeout(Duration::from_secs(15), req.send()).await {
+                Ok(Ok(r)) if r.status().is_success() => r.text().await.ok(),
+                _ => None,
+            };
+            let notes = body.and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).and_then(|v| {
+                Some(
+                    v.as_array()?
+                        .iter()
+                        .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false))
+                        .filter_map(|r| {
+                            Some(ReleaseNote {
+                                version: r.get("tag_name")?.as_str()?.trim_start_matches('v').to_string(),
+                                date: r.get("published_at").and_then(|d| d.as_str()).unwrap_or("").chars().take(10).collect(),
+                                body: r.get("body").and_then(|b| b.as_str()).unwrap_or("").to_string(),
+                            })
+                        })
+                        .collect(),
+                )
+            });
+            *slot.lock() = match notes {
+                Some(n) => ReleasesState::Done(n),
+                None => ReleasesState::Failed,
+            };
+            inner.repaint();
+        });
+    }
+
     /// "Check for updates" in Settings → About.
     pub fn check_update_now(&self) {
         let engine = self.clone();
@@ -465,12 +574,24 @@ impl Engine {
         let release = body.and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).and_then(|v| {
             let tag = v.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
             let url = v.get("html_url").and_then(|u| u.as_str()).unwrap_or(RELEASES_PAGE).to_string();
-            Some((tag, url))
+            let asset = |want: &dyn Fn(&str) -> bool| -> Option<String> {
+                v.get("assets")?.as_array()?.iter().find_map(|a| {
+                    let name = a.get("name")?.as_str()?;
+                    if want(name) {
+                        a.get("browser_download_url")?.as_str().map(String::from)
+                    } else {
+                        None
+                    }
+                })
+            };
+            let installer = asset(&|n| n.ends_with("-setup-x64.exe"));
+            let sums = asset(&|n| n.starts_with("SHA256SUMS") && n.ends_with(".txt"));
+            Some((tag, url, installer, sums))
         });
         let state = match release {
             None => UpdateState::Failed,
-            Some((tag, url)) if util::is_newer_version(&tag, env!("CARGO_PKG_VERSION")) => {
-                UpdateState::Available { version: tag, url }
+            Some((tag, url, installer, sums)) if util::is_newer_version(&tag, env!("CARGO_PKG_VERSION")) => {
+                UpdateState::Available { version: tag, url, installer, sums }
             }
             Some(_) => UpdateState::UpToDate,
         };
@@ -596,6 +717,8 @@ impl Engine {
             speed_limit_kbps: 0,
             queue_id: o.queue_id,
             headers: o.headers,
+            checksum: o.checksum,
+            checksum_ok: None,
         };
         inner.items.write().push(Item::new(rec));
         inner.generation.fetch_add(1, Relaxed);
@@ -1328,6 +1451,20 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
     };
     inner.add_usage(rest);
     inner.mark_dirty();
+    // A checksum was given: hash the file off the async threads and report the result.
+    if let Some(Event::Completed { name, path, .. }) = &event {
+        let expected = item.rec.lock().checksum.clone();
+        if let Some(expected) = expected {
+            let (inner, item, name, path) = (inner.clone(), item.clone(), name.clone(), path.clone());
+            std::thread::spawn(move || {
+                let ok = util::file_checksum_matches(&path, &expected).unwrap_or(false);
+                item.rec.lock().checksum_ok = Some(ok);
+                item.touch();
+                inner.mark_dirty();
+                inner.push_event(Event::ChecksumChecked { name, ok });
+            });
+        }
+    }
     match event {
         Some(e) => inner.push_event(e),
         None => inner.repaint(),
@@ -1671,3 +1808,44 @@ async fn fetch_segment(
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+/// Downloads the installer at `url` to a temporary folder after checking it against the
+/// release's checksum file (`sums_url`, "sha256  file name" lines).
+async fn fetch_installer(client: &reqwest::Client, url: &str, sums_url: &str) -> Result<std::path::PathBuf> {
+    let ua = concat!("ByteRush/", env!("CARGO_PKG_VERSION"));
+    let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ByteRush-setup.exe").to_string();
+    let sums = client.get(sums_url).header("User-Agent", ua).send().await?.error_for_status()?.text().await?;
+    let expected = sums
+        .lines()
+        .find_map(|l| {
+            let (hash, file) = l.split_once(char::is_whitespace)?;
+            (file.trim().trim_start_matches('*') == name).then(|| hash.trim().to_lowercase())
+        })
+        .ok_or_else(|| anyhow!("no checksum for {name}"))?;
+    let bytes = client.get(url).header("User-Agent", ua).send().await?.error_for_status()?.bytes().await?;
+    if util::sha256_hex(&bytes) != expected {
+        bail!("the downloaded installer doesn't match its checksum");
+    }
+    let dir = std::env::temp_dir().join("ByteRush-update");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(&name);
+    std::fs::write(&path, &bytes)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod update_tests {
+    /// Needs the network: downloads the real 0.1.7 installer from GitHub.
+    #[test]
+    #[ignore]
+    fn fetches_and_verifies_release_installer() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = reqwest::Client::new();
+        let base = "https://github.com/smirsyad/byterush/releases/download";
+        let exe = format!("{base}/v0.1.7/ByteRush-0.1.7-setup-x64.exe");
+        let path = rt.block_on(super::fetch_installer(&client, &exe, &format!("{base}/v0.1.7/SHA256SUMS-0.1.7.txt"))).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 1_000_000);
+        // A checksum file without that installer is refused.
+        assert!(rt.block_on(super::fetch_installer(&client, &exe, &format!("{base}/v0.1.6/SHA256SUMS-0.1.6.txt"))).is_err());
+    }
+}

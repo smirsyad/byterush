@@ -143,6 +143,12 @@ pub struct DownloadRecord {
     pub queue_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Headers,
+    /// Checksum the user expects (lower-case hex), checked when the download finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<String>,
+    /// Result of that check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_ok: Option<bool>,
 }
 
 /// Extra request headers, e.g. a browser session's cookie and referer.

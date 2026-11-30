@@ -99,6 +99,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; "Update now" in the app runs the installer silently with /LAUNCH=1: start the new version.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: LaunchAfterUpdate
 
 [Code]
 const
@@ -147,4 +149,9 @@ begin
       if MsgBox(CustomMessage('RemoveData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(ExpandConstant('{userappdata}\ByteRush'), True, True, True);
   end;
+end;
+
+function LaunchAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LAUNCH|0}') = '1');
 end;

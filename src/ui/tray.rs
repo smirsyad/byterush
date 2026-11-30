@@ -3,19 +3,103 @@
 use crate::engine::{Engine, TransferSummary};
 use crate::i18n::{tr, trf};
 use std::cell::RefCell;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 thread_local! {
     // The icon lives on the UI thread (where its events are delivered) so quitting can remove it.
     static ICON: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+    // "When downloads finish" choices, and the choice they last showed.
+    static AFTER_ITEMS: RefCell<(Vec<CheckMenuItem>, u8)> = const { RefCell::new((Vec::new(), 0)) };
 }
+
+/// What to do once every download has finished: 0 nothing, 1 sleep, 2 shut down. Chosen in
+/// the tray menu; it runs once, then goes back to nothing.
+static AFTER_DONE: AtomicU8 = AtomicU8::new(0);
+/// A download ran since the choice was made (so "finished" means something).
+static SEEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+static COUNTDOWN: AtomicBool = AtomicBool::new(false);
+static LAST_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+fn set_after_done(mode: u8) {
+    AFTER_DONE.store(mode, Relaxed);
+    sync_after_done();
+}
+
+/// Shows the current "When downloads finish" choice in the menu. UI thread only.
+pub fn sync_after_done() {
+    let mode = AFTER_DONE.load(Relaxed);
+    AFTER_ITEMS.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.1 != mode || a.0.iter().enumerate().any(|(i, it)| it.is_checked() != (i as u8 == mode)) {
+            for (i, it) in a.0.iter().enumerate() {
+                it.set_checked(i as u8 == mode);
+            }
+            a.1 = mode;
+        }
+    });
+}
+
+/// Called with every transfer status: starts the 30-second countdown when the last download
+/// finishes. The countdown cancels if the choice changes or a download starts again.
+fn after_done_tick(active: usize) {
+    LAST_ACTIVE.store(active, Relaxed);
+    let mode = AFTER_DONE.load(Relaxed);
+    if mode == 0 {
+        return;
+    }
+    if active > 0 {
+        SEEN_ACTIVE.store(true, Relaxed);
+        return;
+    }
+    if !SEEN_ACTIVE.swap(false, Relaxed) || COUNTDOWN.swap(true, Relaxed) {
+        return;
+    }
+    let title = if mode == 2 { tr("power.shutdown_soon") } else { tr("power.sleep_soon") };
+    crate::notify::show(title.into(), tr("power.cancel_hint").into());
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if AFTER_DONE.load(Relaxed) != mode || LAST_ACTIVE.load(Relaxed) > 0 {
+                COUNTDOWN.store(false, Relaxed);
+                SEEN_ACTIVE.store(LAST_ACTIVE.load(Relaxed) > 0, Relaxed);
+                return;
+            }
+        }
+        AFTER_DONE.store(0, Relaxed);
+        COUNTDOWN.store(false, Relaxed);
+        power_action(mode);
+    });
+}
+
+#[cfg(windows)]
+fn power_action(mode: u8) {
+    #[link(name = "powrprof", kind = "raw-dylib")]
+    extern "system" {
+        fn SetSuspendState(hibernate: u8, force: u8, wakeup_events_disabled: u8) -> u8;
+    }
+    match mode {
+        // ByteRush saves its state when Windows shuts down (WM_ENDSESSION).
+        2 => {
+            let _ = std::process::Command::new("shutdown").args(["/s", "/t", "0"]).spawn();
+        }
+        1 => unsafe {
+            SetSuspendState(0, 0, 0);
+        },
+        _ => {}
+    }
+}
+
+#[cfg(not(windows))]
+fn power_action(_mode: u8) {}
 
 pub struct Tray {
     open: MenuItem,
     pause_all: MenuItem,
     resume_all: MenuItem,
     recent: Submenu,
+    after: Submenu,
     recent_items: RefCell<Vec<MenuItem>>,
     quit: MenuItem,
 }
@@ -27,6 +111,16 @@ impl Tray {
         let pause_all = MenuItem::with_id("pause_all", tr("tray.pause_all"), true, None);
         let resume_all = MenuItem::with_id("resume_all", tr("tray.resume_all"), true, None);
         let recent = Submenu::new(tr("tray.recent"), true);
+        let after = Submenu::new(tr("tray.after"), true);
+        let choices = [
+            CheckMenuItem::with_id("after:0", tr("tray.after_none"), true, true, None),
+            CheckMenuItem::with_id("after:1", tr("tray.after_sleep"), true, false, None),
+            CheckMenuItem::with_id("after:2", tr("tray.after_shutdown"), true, false, None),
+        ];
+        for c in &choices {
+            after.append(c).ok()?;
+        }
+        AFTER_ITEMS.with(|a| *a.borrow_mut() = (choices.to_vec(), 0));
         let quit = MenuItem::with_id("quit", tr("tray.quit"), true, None);
         let menu = Menu::new();
         menu.append_items(&[
@@ -35,6 +129,7 @@ impl Tray {
             &pause_all,
             &resume_all,
             &recent,
+            &after,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -67,6 +162,9 @@ impl Tray {
             "open" => crate::win32::show(),
             "pause_all" => engine.pause_all(),
             "resume_all" => engine.resume_all(),
+            "after:0" => set_after_done(0),
+            "after:1" => set_after_done(1),
+            "after:2" => set_after_done(2),
             // Quit from the main window's message handler, not from inside this one.
             "quit" => {
                 if !crate::win32::request_quit() {
@@ -79,7 +177,7 @@ impl Tray {
                 }
             }
         }));
-        let tray = Self { open, pause_all, resume_all, recent, recent_items: RefCell::new(Vec::new()), quit };
+        let tray = Self { open, pause_all, resume_all, recent, after, recent_items: RefCell::new(Vec::new()), quit };
         tray.set_recent(&[]);
         Some(tray)
     }
@@ -90,6 +188,13 @@ impl Tray {
         self.pause_all.set_text(tr("tray.pause_all"));
         self.resume_all.set_text(tr("tray.resume_all"));
         self.recent.set_text(tr("tray.recent"));
+        self.after.set_text(tr("tray.after"));
+        AFTER_ITEMS.with(|a| {
+            let a = a.borrow();
+            for (it, key) in a.0.iter().zip(["tray.after_none", "tray.after_sleep", "tray.after_shutdown"]) {
+                it.set_text(tr(key));
+            }
+        });
         self.quit.set_text(tr("tray.quit"));
     }
 
@@ -140,6 +245,7 @@ pub fn status_text(s: &TransferSummary) -> String {
 /// Hands a new transfer summary to the UI thread (from any thread), where `apply_status`
 /// updates the tray tooltip and the taskbar button's progress.
 pub fn set_status(summary: TransferSummary) {
+    after_done_tick(summary.active);
     *PENDING.lock().unwrap() = Some(summary);
     crate::win32::post_tray_status();
 }

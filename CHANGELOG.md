@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8 (2026-11-30)
+
+- Fixed: ByteRush could crash on start, before its window opened, with some AMD graphics drivers (seen with the November 2026 AMD driver). It no longer touches the OpenGL driver unless it has to.
+- **Update now** (Settings → About, and on the "new version" notification): downloads the installer, checks it against the release's SHA-256 checksums, and installs it; ByteRush restarts on the new version. Portable copies still open the release page.
+- **When downloads finish** (tray menu): do nothing, sleep, or shut down. A notification gives 30 seconds to cancel; it runs once, then goes back to doing nothing.
+- **Checksum** field in the New download dialog (SHA-256, SHA-512, SHA-1 or MD5): the file is checked when it finishes, with a notification saying whether it matches.
+- **Changelog** in Settings → About: the latest releases' notes, loaded from GitHub when you open it.
+
 ## 0.1.7 (2026-11-29)
 
 - **Update check**: ByteRush tells you when a new version is out (a notification with a Download button, and Settings → About). It asks GitHub once at start and once a day; nothing about you is sent. Switch it off in Settings → About, or check by hand there.

@@ -59,7 +59,13 @@ fn main() -> eframe::Result<()> {
     if let Some(p) = engine.settings().window.filter(|p| p.w >= 600.0 && p.h >= 400.0 && win32::on_screen(p.x, p.y, p.w, p.h)) {
         viewport = viewport.with_inner_size([p.w, p.h]).with_position([p.x, p.y]).with_maximized(p.maximized);
     }
-    let options = eframe::NativeOptions { viewport, renderer: pick_renderer(), ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, renderer: pick_renderer(), ..Default::default() };
+    // eframe's wgpu setup also enables OpenGL, and just probing it can crash a graphics driver
+    // before any window opens (an AMD OpenGL driver did, Nov 2026). wgpu here only ever runs on
+    // Vulkan or Direct3D 12; OpenGL is the glow renderer's job.
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    }
 
     let result = eframe::run_native(
         "ByteRush",

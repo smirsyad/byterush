@@ -1,6 +1,6 @@
 [package]
 name = "byterush"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 description = "ByteRush - a fast multi-connection download manager with a fully animated UI"
 license = "MIT"
@@ -28,6 +28,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sys-locale = "0.3"
 raw-window-handle = "0.6"
 tray-icon = "0.21"
+sha2 = "0.11.2"
+sha1 = "0.11.0"
+md-5 = "0.11.0"
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"

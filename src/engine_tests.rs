@@ -144,6 +144,7 @@ fn env(name: &str) -> Env {
 
 fn add(e: &Env, port: u16, conns: u8) -> u64 {
     e.engine.add(AddOptions {
+        checksum: None,
         url: format!("http://127.0.0.1:{port}/files/data.bin"),
         file_name: None,
         save_dir: e.dir.clone(),
@@ -267,6 +268,7 @@ fn browser_session_headers_are_forwarded() {
     let data = Arc::new(pattern(3 * 1024 * 1024));
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
+        checksum: None,
         url: format!("http://127.0.0.1:{port}/private/file.bin"),
         file_name: None,
         save_dir: e.dir.clone(),
@@ -294,6 +296,7 @@ fn rejected_browser_headers_fall_back_to_cookie_only() {
     // This server drops any request carrying a referer, like some bot-protected mirrors do.
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
+        checksum: None,
         url: format!("http://127.0.0.1:{port}/f.bin"),
         file_name: None,
         save_dir: e.dir.clone(),

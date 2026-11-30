@@ -195,3 +195,63 @@ mod version_tests {
         assert!(!newer("garbage", "0.1.6"));
     }
 }
+
+/// Lower-case hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A checksum the user typed: the hex of an MD5 (32), SHA-1 (40), SHA-256 (64) or SHA-512 (128)
+/// hash, optionally prefixed like "sha256:". Returns it in lower case, or None if it isn't one.
+pub fn parse_checksum(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = s.rsplit(':').next().unwrap_or(s).trim().to_ascii_lowercase();
+    (matches!(s.len(), 32 | 40 | 64 | 128) && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)
+}
+
+/// Whether the file's hash equals `expected` (from `parse_checksum`; its length picks the hash).
+pub fn file_checksum_matches(path: &std::path::Path, expected: &str) -> std::io::Result<bool> {
+    fn hash<D: sha2::Digest>(f: &mut std::fs::File) -> std::io::Result<String> {
+        use std::io::Read;
+        let mut h = D::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+    let mut f = std::fs::File::open(path)?;
+    let got = match expected.len() {
+        32 => hash::<md5::Md5>(&mut f)?,
+        40 => hash::<sha1::Sha1>(&mut f)?,
+        64 => hash::<sha2::Sha256>(&mut f)?,
+        128 => hash::<sha2::Sha512>(&mut f)?,
+        _ => return Ok(false),
+    };
+    Ok(got == expected)
+}
+
+#[cfg(test)]
+mod checksum_tests {
+    use super::*;
+
+    #[test]
+    fn checks_files() {
+        assert_eq!(parse_checksum(" SHA256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD ").as_deref(),
+                   Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(parse_checksum("abc"), None);
+        assert_eq!(parse_checksum(&"z".repeat(64)), None);
+        let p = std::env::temp_dir().join(format!("byterush-checksum-{}.txt", std::process::id()));
+        std::fs::write(&p, b"abc").unwrap();
+        assert!(file_checksum_matches(&p, "900150983cd24fb0d6963f7d28e17f72").unwrap());
+        assert!(file_checksum_matches(&p, "a9993e364706816aba3e25717850c26c9cd0d89d").unwrap());
+        assert!(file_checksum_matches(&p, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").unwrap());
+        assert!(!file_checksum_matches(&p, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ae").unwrap());
+        let _ = std::fs::remove_file(&p);
+    }
+}
