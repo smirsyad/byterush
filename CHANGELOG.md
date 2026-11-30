@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (2026-11-30)
+
+**Status bar**
+- Click the speed to set or remove a speed limit (No limit, 1/5/10/25 MB/s or your own); while one is on, a "limit 5 MB/s" badge shows next to the speed.
+- Click "3 active", "1 queued" or "4 completed" to jump to that view. The numbers roll when they change.
+- A thin progress line along the top of the bar shows all running downloads together, with "about 4 min left".
+- Shows what's coming: "Then: shut down ✕" when an action is set for when downloads finish (click to cancel) and "“Main queue” starts 22:00" for the next scheduled queue.
+- Free space on the download folder's drive, amber when the remaining downloads wouldn't fit (click to open the folder).
+- The browser integration status explains itself on hover (port, whether the extension has connected), opens its settings on click, and retries after an error.
+- In narrow windows the counts shrink to icons and the integration status to its dot.
+
+**Eye candy** (all play once or only while downloading; Reduce motion turns them off)
+- A finished download gets a soft green sweep across its row and a check that pops onto its icon; the sidebar count bumps.
+- Running downloads' progress bars use ByteRush's violet-to-cyan gradient.
+- New downloads slide into the list with a highlight that fades.
+- A badge on the taskbar button shows how many downloads are running.
+- Dragging links over the window: a marching border, a bouncing logo, and "Drop to download 5 links".
+- Changing the theme or accent colour sends a ripple out from where you clicked.
+- The logo drops in when ByteRush starts.
+- Details panel: the speed graph's line takes the brand gradient with a soft glow at the live point; connection-map parts are coloured by position and flash as each one completes.
+- Optional (Settings → Appearance): a little confetti when a download over 1 GB or a whole queue finishes.
+
 ## 0.1.9 (2026-11-30)
 
 - Every view has its own empty state: Downloading, Completed, Unfinished, each category and queue, and searches with no results (with **Clear search**).

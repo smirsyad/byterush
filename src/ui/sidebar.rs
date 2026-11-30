@@ -146,10 +146,25 @@ impl App {
         // The count rolls smoothly towards its new value.
         let count = anim::smooth(&ctx, id.with("cnt"), item.count as f32, 9.0).round() as i64;
         let galley = painter.layout_no_wrap(count.to_string(), FontId::proportional(11.0), pal.text_faint);
+        // The pill pops briefly when its count goes up (e.g. Completed, as a download finishes).
+        let popped_at = ctx.data_mut(|d| {
+            let st = d.get_temp_mut_or_insert_with(id.with("pop"), || (item.count, f64::NEG_INFINITY));
+            if item.count > st.0 {
+                st.1 = now;
+            }
+            st.0 = item.count;
+            st.1
+        });
+        let pt = ((now - popped_at) / 0.5).clamp(0.0, 1.0) as f32;
+        let bump = if anim::enabled() { (1.0 - pt) * (1.0 - pt) } else { 0.0 };
+        if bump > 0.0 {
+            ctx.request_repaint();
+        }
         let pill = Rect::from_center_size(
             pos2(rect.right() - 8.0 - (galley.size().x + 12.0) / 2.0, rect.center().y),
             vec2(galley.size().x + 12.0, 18.0),
-        );
+        )
+        .expand(3.0 * bump);
 
         // The label gets all the room up to the count pill (and the live dot, if shown).
         let label_x = rect.left() + 38.0 + nudge;
@@ -157,7 +172,7 @@ impl App {
         let label_col = fade(lerp_color(pal.text_dim, pal.text, s.max(hover)), alpha * wide);
         if wide > 0.01 && label_end > label_x {
             paint_text(&painter, pos2(label_x, rect.center().y), Align2::LEFT_CENTER, item.label, 14.0, label_col, label_end - label_x);
-            painter.rect_filled(pill, 5.0, fade(lerp_color(pal.surface2, pal.surface, s), alpha * wide));
+            painter.rect_filled(pill, 5.0, fade(lerp_color(lerp_color(pal.surface2, pal.surface, s), pal.accent_soft, bump), alpha * wide));
             painter.galley(pill.center() - galley.size() / 2.0, galley, fade(pal.text_faint, alpha * wide));
         }
 

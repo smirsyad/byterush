@@ -44,6 +44,8 @@ pub(crate) use super::rows::{status_color, RowCache, RowData};
 pub(crate) enum Action {
     /// The keyboard shortcuts list (Ctrl+/).
     ShowShortcuts,
+    /// Settings, opened on a tab.
+    OpenSettingsTab(usize),
     Start(Vec<u64>),
     Pause(Vec<u64>),
     Restart(Vec<u64>),
@@ -132,6 +134,19 @@ pub struct App {
     pub(crate) nav_narrow: f32,
     /// Details panel height while its edge is being dragged (saved when released).
     pub(crate) details_drag: Option<f32>,
+    /// Free space on the download folder's drive, and when it was last read.
+    pub(crate) disk_free: (f64, Option<u64>),
+    /// When rows were added (they slide in) and when downloads finished (green sweep, check).
+    pub(crate) arrived: HashMap<u64, f64>,
+    pub(crate) finished_at: HashMap<u64, f64>,
+    /// First frame drawn (the logo intro plays from here).
+    pub(crate) intro_at: Option<f64>,
+    /// Theme/accent last frame, and the ripple a change sends out (from where, when).
+    last_look: Option<(ThemeId, usize)>,
+    ripple: Option<(egui::Pos2, f64)>,
+    /// Confetti in flight, and finished downloads that should burst when their row is drawn.
+    confetti: Vec<Confetto>,
+    pub(crate) celebrate_ids: HashSet<u64>,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -248,6 +263,14 @@ impl App {
             nav_w: SIDEBAR_W,
             nav_narrow: 0.0,
             details_drag: None,
+            disk_free: (f64::NEG_INFINITY, None),
+            arrived: HashMap::new(),
+            finished_at: HashMap::new(),
+            intro_at: None,
+            last_look: None,
+            ripple: None,
+            confetti: Vec::new(),
+            celebrate_ids: HashSet::new(),
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -402,6 +425,10 @@ impl App {
         for e in self.engine.drain_events() {
             match e {
                 Event::Completed { id, name, path } => {
+                    self.finished_at.insert(id, now);
+                    if self.settings.celebrate && self.engine.total_size(id).unwrap_or(0) > (1 << 30) {
+                        self.celebrate_ids.insert(id);
+                    }
                     if let Some(t) = &self.tray {
                         t.set_recent(&self.engine.recent_completed(3));
                     }
@@ -452,6 +479,10 @@ impl App {
                     }
                 }
                 Event::QueueFinished(name) => {
+                    if self.settings.celebrate {
+                        let c = ctx.screen_rect().center_top() + egui::vec2(0.0, 90.0);
+                        self.burst(c, now);
+                    }
                     if desktop {
                         crate::notify::show(tr("notif.queue").into(), name.clone());
                     }
@@ -646,16 +677,20 @@ impl App {
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drop_overlay")));
         let screen = ctx.screen_rect();
         painter.rect_filled(screen, 0.0, anim::fade(pal.bg, 0.82 * t));
-        painter.rect_stroke(screen.shrink(12.0), 16.0, Stroke::new(2.0f32, anim::fade(pal.accent, t)), StrokeKind::Inside);
+        // A dashed border that marches around the window.
+        dashed_border(&painter, screen.shrink(12.0), if anim::enabled() { now } else { 0.0 }, Stroke::new(2.0f32, anim::fade(pal.accent, t)));
         let c = screen.center();
         let card = Rect::from_center_size(c, vec2(380.0, 176.0) * anim::mix(0.94, 1.0, t));
         painter.rect_filled(card.translate(vec2(0.0, 6.0)), 18.0, anim::fade(pal.shadow, 0.5 * t));
         painter.rect_filled(card, 16.0, anim::fade(pal.surface, t));
         painter.rect_stroke(card, 16.0, Stroke::new(1.0f32, anim::fade(pal.border, t)), StrokeKind::Inside);
-        let logo = Rect::from_center_size(pos2(c.x, card.top() + 54.0), vec2(52.0, 52.0));
+        let bounce = if anim::enabled() { -6.0 * ((now * 3.2).sin().abs() as f32) } else { 0.0 };
+        let logo = Rect::from_center_size(pos2(c.x, card.top() + 54.0 + bounce), vec2(52.0, 52.0));
         // The logo streams as if downloading while something hovers over the window.
         super::widgets::paint_logo(&painter, logo, now, t);
-        super::widgets::paint_text(&painter, pos2(c.x, card.top() + 108.0), egui::Align2::CENTER_CENTER, tr("drop.title"), 18.0, anim::fade(pal.text, t), card.width() - 32.0);
+        let n = crate::dropzone::hover_count();
+        let title = if n > 1 { trf("drop.title_n", &[("n", &n)]) } else { tr("drop.title").to_string() };
+        super::widgets::paint_text(&painter, pos2(c.x, card.top() + 108.0), egui::Align2::CENTER_CENTER, &title, 20.0, anim::fade(pal.text, t), card.width() - 32.0);
         super::widgets::paint_text(&painter, pos2(c.x, card.top() + 136.0), egui::Align2::CENTER_CENTER, tr("drop.sub"), 12.5, anim::fade(pal.text_dim, t), card.width() - 32.0);
         anim::request_frame(ctx);
     }
@@ -799,7 +834,7 @@ impl App {
                             }
                             _ => req.dir.clone(),
                         };
-                        self.engine.add(AddOptions {
+                        let new_id = self.engine.add(AddOptions {
                             url,
                             file_name,
                             save_dir,
@@ -811,6 +846,7 @@ impl App {
                             checksum: if single { req.checksum.clone() } else { None },
                             headers: req.headers.clone(),
                         });
+                        self.arrived.insert(new_id, now);
                     }
                     if count > 1 {
                         self.toasts.push(trf("toast.added_n", &[("n", &count)]), ToastKind::Info, now);
@@ -830,6 +866,9 @@ impl App {
                 }
                 Action::OpenSettings => {
                     self.settings_dialog = Some(SettingsDialog::new(self.settings.clone()))
+                }
+                Action::OpenSettingsTab(tab) => {
+                    self.settings_dialog = Some(SettingsDialog::new(self.settings.clone()).at_tab(tab))
                 }
                 Action::OpenQueues => {
                     let sel = match self.filter {
@@ -1017,6 +1056,19 @@ impl eframe::App for App {
         self.settings = self.engine.settings();
         super::tray::sync_after_done();
         {
+            let look = (self.settings.theme, self.settings.accent);
+            if self.last_look.is_some_and(|l| l != look) && anim::enabled() {
+                let at = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.screen_rect().center());
+                self.ripple = Some((at, ctx.input(|i| i.time)));
+            }
+            self.last_look = Some(look);
+        }
+        {
+            let t = ctx.input(|i| i.time);
+            self.arrived.retain(|_, at| t - *at < 3.0);
+            self.finished_at.retain(|_, at| t - *at < 3.0);
+        }
+        {
             let narrow = ctx.screen_rect().width() < NARROW_WINDOW;
             self.nav_narrow = anim::ease_in_out(anim::bool_anim(ctx, Id::new("nav_narrow"), narrow, 9.0));
             self.nav_w = egui::lerp(SIDEBAR_W..=SIDEBAR_NARROW_W, self.nav_narrow);
@@ -1094,6 +1146,8 @@ impl eframe::App for App {
             }
         }
         self.drop_overlay(ctx, &pal, now);
+        self.ripple_overlay(ctx, &pal, now);
+        self.confetti_overlay(ctx);
         self.toasts.show(ctx, &pal, now);
         for action in self.toasts.take_triggered() {
             match action {
@@ -1161,5 +1215,121 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.engine.shutdown();
+    }
+}
+
+/// A dashed rectangle whose dashes march along its edge as `time` advances.
+fn dashed_border(p: &egui::Painter, r: Rect, time: f64, stroke: Stroke) {
+    let (dash, gap) = (14.0f32, 10.0f32);
+    let period = dash + gap;
+    let offset = ((time * 40.0) as f32) % period;
+    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    let mut walked = -offset;
+    for w in corners.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = a.distance(b);
+        let dir = (b - a) / len;
+        let mut s = -(walked.rem_euclid(period));
+        while s < len {
+            let (from, to) = (s.max(0.0), (s + dash).min(len));
+            if to > from {
+                p.line_segment([a + dir * from, a + dir * to], stroke);
+            }
+            s += period;
+        }
+        walked += len;
+    }
+}
+
+/// One piece of confetti.
+pub(crate) struct Confetto {
+    pos: egui::Pos2,
+    vel: egui::Vec2,
+    rot: f32,
+    spin: f32,
+    color: egui::Color32,
+    born: f64,
+}
+
+impl App {
+    /// A burst of confetti from `at` (big download or queue finished, when enabled).
+    pub(crate) fn burst(&mut self, at: egui::Pos2, now: f64) {
+        if !anim::enabled() {
+            return;
+        }
+        use super::theme::{BRAND_A, BRAND_B, BRAND_MID};
+        let colors = [BRAND_A, BRAND_MID, BRAND_B, egui::Color32::from_rgb(34, 197, 94), egui::Color32::from_rgb(250, 204, 21)];
+        let mut seed = (now * 1e6) as u64 | 1;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 10_000) as f32 / 10_000.0
+        };
+        for i in 0..48 {
+            let a = -std::f32::consts::PI * (0.12 + 0.76 * rnd());
+            let speed = 260.0 + 300.0 * rnd();
+            self.confetti.push(Confetto {
+                pos: at,
+                vel: egui::vec2(a.cos(), a.sin()) * speed,
+                rot: rnd() * 6.28,
+                spin: (rnd() - 0.5) * 18.0,
+                color: colors[i % colors.len()],
+                born: now,
+            });
+        }
+    }
+
+    fn confetti_overlay(&mut self, ctx: &Context) {
+        if self.confetti.is_empty() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        self.confetti.retain(|c| now - c.born < 1.8);
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("confetti")));
+        for c in &mut self.confetti {
+            c.vel.y += 900.0 * dt;
+            c.vel *= 0.992;
+            c.pos += c.vel * dt;
+            c.rot += c.spin * dt;
+            let age = (now - c.born) as f32;
+            let a = if age > 1.3 { (1.8 - age) / 0.5 } else { 1.0 };
+            let (s, co) = c.rot.sin_cos();
+            let (hw, hh) = (3.5, 1.8);
+            let corner = |x: f32, y: f32| c.pos + egui::vec2(x * co - y * s, x * s + y * co);
+            painter.add(egui::Shape::convex_polygon(
+                vec![corner(-hw, -hh), corner(hw, -hh), corner(hw, hh), corner(-hw, hh)],
+                anim::fade(c.color, a),
+                Stroke::NONE,
+            ));
+        }
+        ctx.request_repaint();
+    }
+
+    /// Changing the theme or accent sends rings of the new accent out from where you clicked.
+    fn ripple_overlay(&mut self, ctx: &Context, pal: &theme::Palette, now: f64) {
+        let Some((at, t0)) = self.ripple else { return };
+        let t = ((now - t0) / 0.75) as f32;
+        if t >= 1.0 {
+            self.ripple = None;
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let far = [screen.left_top(), screen.right_top(), screen.left_bottom(), screen.right_bottom()]
+            .iter()
+            .map(|c| c.distance(at))
+            .fold(0.0f32, f32::max);
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("theme_ripple")));
+        for (k, lag) in [(0, 0.0f32), (1, 0.12)] {
+            let tt = ((t - lag) / (1.0 - lag)).clamp(0.0, 1.0);
+            if tt <= 0.0 {
+                continue;
+            }
+            let r = anim::ease_out_cubic(tt) * far;
+            let width: f32 = if k == 0 { 3.0 } else { 1.5 };
+            painter.circle_stroke(at, r, Stroke::new(width, anim::fade(pal.accent, 0.45 * (1.0 - tt))));
+        }
+        ctx.request_repaint();
     }
 }

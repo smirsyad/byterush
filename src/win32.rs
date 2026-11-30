@@ -179,6 +179,107 @@ mod imp {
         })
     }
 
+    thread_local! {
+        static BADGE_LAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// 32x32 BGRA pixels (top row first) of a round brand-blue badge with `n` in white
+    /// ("9+" above nine), drawn with a tiny 3x5 pixel font.
+    fn badge_pixels(n: usize) -> Vec<u8> {
+        const GLYPHS: [[u8; 5]; 11] = [
+            [7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
+            [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7],
+            [0, 2, 7, 2, 0],
+        ];
+        let mut px = vec![0u8; 32 * 32 * 4];
+        let mut put = |x: usize, y: usize, rgb: [u8; 3], a: f32| {
+            if x < 32 && y < 32 {
+                let i = (y * 32 + x) * 4;
+                let a = (a.clamp(0.0, 1.0) * 255.0) as u8;
+                if a >= px[i + 3] {
+                    px[i..i + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], a]);
+                }
+            }
+        };
+        // Disc with a thin white rim, so it reads on any taskbar icon.
+        for y in 0..32 {
+            for x in 0..32 {
+                let d = ((x as f32 + 0.5 - 16.0).powi(2) + (y as f32 + 0.5 - 16.0).powi(2)).sqrt();
+                let edge = 15.8 - d;
+                if edge > 0.0 {
+                    let rgb = if d > 13.8 { [255, 255, 255] } else { [91, 124, 255] };
+                    put(x, y, rgb, edge.min(1.0));
+                }
+            }
+        }
+        let glyphs: Vec<usize> = if n > 9 { vec![9, 10] } else { vec![n] };
+        let scale = if glyphs.len() == 1 { 4 } else { 3 };
+        let total_w = glyphs.len() * 3 * scale + (glyphs.len() - 1) * 2;
+        let (x0, y0) = ((32 - total_w) / 2, (32 - 5 * scale) / 2);
+        for (k, g) in glyphs.iter().enumerate() {
+            let gx = x0 + k * (3 * scale + 2);
+            for (row, bits) in GLYPHS[*g].iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (4 >> col) != 0 {
+                        for dy in 0..scale {
+                            for dx in 0..scale {
+                                let (x, y) = (gx + col * scale + dx, y0 + row * scale + dy);
+                                let i = (y * 32 + x) * 4;
+                                px[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    /// A small badge on the taskbar button with the number of running downloads (0 removes it).
+    pub fn set_taskbar_badge(n: usize) {
+        if BADGE_LAST.with(|l| l.get()) == n {
+            return;
+        }
+        let (Some(h), Some(tb)) = (main(), taskbar_list()) else { return };
+        #[repr(C)]
+        struct IconInfo {
+            f_icon: i32,
+            x: u32,
+            y: u32,
+            mask: isize,
+            color: isize,
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const u8) -> isize;
+            fn DeleteObject(o: isize) -> i32;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateIconIndirect(info: *const IconInfo) -> isize;
+            fn DestroyIcon(icon: isize) -> i32;
+        }
+        unsafe {
+            let mut icon = 0isize;
+            if n > 0 {
+                let px = badge_pixels(n);
+                let mask_bits = vec![0u8; 32 * 32 / 8];
+                let color = CreateBitmap(32, 32, 1, 32, px.as_ptr());
+                let mask = CreateBitmap(32, 32, 1, 1, mask_bits.as_ptr());
+                icon = CreateIconIndirect(&IconInfo { f_icon: 1, x: 0, y: 0, mask, color });
+                DeleteObject(color);
+                DeleteObject(mask);
+            }
+            let desc: Vec<u16> = (if n > 0 { n.to_string() } else { String::new() }).encode_utf16().chain(std::iter::once(0)).collect();
+            // ITaskbarList3::SetOverlayIcon = 18. The taskbar keeps its own copy of the icon.
+            vcall::<unsafe extern "system" fn(isize, isize, isize, *const u16) -> i32>(tb, 18)(tb, h, icon, desc.as_ptr());
+            if icon != 0 {
+                DestroyIcon(icon);
+            }
+        }
+        BADGE_LAST.with(|l| l.set(n));
+    }
+
     /// Taskbar button progress (UI thread). `total == 0` shows a moving "busy" bar, `None`
     /// clears it.
     pub fn set_taskbar_progress(progress: Option<(u64, u64)>) {
@@ -631,6 +732,20 @@ mod imp {
         }
     }
 
+    /// Free space (bytes available to this user) on the drive holding `path`, or its nearest
+    /// existing parent.
+    pub fn disk_free(path: &std::path::Path) -> Option<u64> {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let dir = path.ancestors().find(|p| p.exists())?;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail)
+    }
+
     pub fn is_foreground() -> bool {
         #[link(name = "user32")]
         extern "system" {
@@ -678,6 +793,10 @@ mod imp {
     }
     pub fn on_clipboard_change(_: impl Fn() + Send + Sync + 'static) {}
     pub fn trim_memory() {}
+    pub fn disk_free(_path: &std::path::Path) -> Option<u64> {
+        None
+    }
+    pub fn set_taskbar_badge(_n: usize) {}
     pub fn is_foreground() -> bool {
         true
     }

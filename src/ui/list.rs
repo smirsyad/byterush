@@ -127,7 +127,9 @@ impl App {
                     let sy = anim::smooth_near(&ctx, Id::new(("row_y", row.id)), target, 15.0, max_jump);
                     let rect = Rect::from_min_size(area.min + vec2(0.0, sy), vec2(width, h));
                     if rect.height() >= 0.5 && clip.intersects(rect) {
+                        let rect = app.arrival(ui, pal, row.id, rect, now);
                         app.row(ui, pal, row, rect, &cols, now, &cache.visible_ids);
+                        app.finish_flourish(ui, pal, row.id, rect, now);
                     }
                 };
                 match &heights {
@@ -536,6 +538,49 @@ impl App {
         self.cursor = Some(id);
     }
 
+    /// A newly added row slides in from the left over a highlight that fades (plays once).
+    fn arrival(&self, ui: &Ui, pal: &Palette, id: u64, rect: Rect, now: f64) -> Rect {
+        let Some(t0) = self.arrived.get(&id) else { return rect };
+        let t = ((now - t0) / 0.9) as f32;
+        if !anim::enabled() || !(0.0..1.0).contains(&t) {
+            return rect;
+        }
+        let e = anim::ease_out_cubic(t);
+        ui.painter().rect_filled(rect.shrink2(vec2(2.0, 1.0)), 8.0, fade(pal.accent_soft, 1.4 * (1.0 - t)));
+        ui.ctx().request_repaint();
+        rect.translate(vec2(-28.0 * (1.0 - e), 0.0))
+    }
+
+    /// A download that just finished: a soft green sweep crosses its row and a check pops onto
+    /// its icon, then both fade (plays once).
+    fn finish_flourish(&mut self, ui: &Ui, pal: &Palette, id: u64, rect: Rect, now: f64) {
+        if self.celebrate_ids.remove(&id) {
+            self.burst(pos2(rect.left() + 42.0, rect.center().y), now);
+        }
+        let Some(&t0) = self.finished_at.get(&id) else { return };
+        let t = ((now - t0) / 1.3) as f32;
+        if !anim::enabled() || !(0.0..1.0).contains(&t) {
+            return;
+        }
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let x = rect.left() - 140.0 + (rect.width() + 280.0) * anim::ease_in_out(t);
+        soft_band(&p, Rect::from_min_max(pos2(x - 140.0, rect.top()), pos2(x + 140.0, rect.bottom())), fade(pal.success, 0.22 * (1.0 - t)));
+        // The check: overshoots as it pops in, settles, fades at the end.
+        let grow = (t / 0.22).min(1.0);
+        let scale = if grow < 1.0 { 1.25 * anim::ease_out_cubic(grow) } else { 1.0 + 0.25 * (1.0 - ((t - 0.22) / 0.12).min(1.0)) };
+        let a = if t > 0.7 { (1.0 - t) / 0.3 } else { 1.0 };
+        let c = pos2(rect.left() + 42.0, rect.center().y + 9.0);
+        let r = 7.0 * scale;
+        p.circle_filled(c, r + 1.5, fade(pal.surface, a));
+        p.circle_filled(c, r, fade(pal.success, a));
+        let k = r / 7.0;
+        p.add(egui::Shape::line(
+            vec![c + vec2(-3.2, 0.2) * k, c + vec2(-0.9, 2.5) * k, c + vec2(3.4, -2.4) * k],
+            Stroke::new(1.6f32, fade(egui::Color32::WHITE, a)),
+        ));
+        ui.ctx().request_repaint();
+    }
+
     fn row_menu(&mut self, ui: &mut Ui, row: &RowData) {
         let ids: Vec<u64> = if self.selected.contains(&row.id) {
             self.selected.iter().copied().collect()
@@ -785,4 +830,20 @@ fn over(top: egui::Color32, bottom: egui::Color32) -> egui::Color32 {
     let k = 1.0 - top.a() as f32 / 255.0;
     let ch = |t: u8, b: u8| (t as f32 + b as f32 * k).round().min(255.0) as u8;
     egui::Color32::from_rgba_premultiplied(ch(top.r(), bottom.r()), ch(top.g(), bottom.g()), ch(top.b(), bottom.b()), ch(top.a(), bottom.a()))
+}
+
+/// A horizontal band of `color` that fades out towards both ends.
+fn soft_band(p: &egui::Painter, r: Rect, color: egui::Color32) {
+    let clear = egui::Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    for (i, (x, c)) in [(r.left(), clear), (r.center().x, color), (r.right(), clear)].into_iter().enumerate() {
+        mesh.colored_vertex(pos2(x, r.top()), c);
+        mesh.colored_vertex(pos2(x, r.bottom()), c);
+        if i > 0 {
+            let k = (i * 2) as u32;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
 }

@@ -22,7 +22,12 @@ static SEEN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static COUNTDOWN: AtomicBool = AtomicBool::new(false);
 static LAST_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-fn set_after_done(mode: u8) {
+/// The "When downloads finish" choice: 0 nothing, 1 sleep, 2 shut down.
+pub fn after_done() -> u8 {
+    AFTER_DONE.load(Relaxed)
+}
+
+pub fn set_after_done(mode: u8) {
     AFTER_DONE.store(mode, Relaxed);
     sync_after_done();
 }
@@ -259,6 +264,7 @@ pub fn apply_status() {
         _ => Some((0, 0)),
     };
     crate::win32::set_taskbar_progress(progress);
+    crate::win32::set_taskbar_badge(s.active);
     let text = status_text(&s);
     if *SHOWN.lock().unwrap() == text {
         return;

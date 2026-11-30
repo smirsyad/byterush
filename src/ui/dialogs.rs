@@ -594,6 +594,12 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
+    /// Opens on a given tab (0 General … 3 Integration, 4 About).
+    pub fn at_tab(mut self, tab: usize) -> Self {
+        self.tab = tab;
+        self
+    }
+
     pub fn new(s: Settings) -> Self {
         Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0, changelog: None }
     }
@@ -834,6 +840,8 @@ impl SettingsDialog {
             ui.add_space(6.0);
             ui.label(RichText::new(tr("set.zoom_keys")).size(12.0).color(pal.text_faint));
         });
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.celebrate"), tr("set.celebrate_sub"), &mut self.s.celebrate);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
         ui.add_space(6.0);
@@ -1379,7 +1387,7 @@ impl UsageDialog {
                         p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 10.0), vec2(3.0, r.height() - 20.0)), 2.0, pal.accent);
                     }
                     paint_text(p, pos2(r.left() + 14.0, r.top() + 20.0), Align2::LEFT_CENTER, label, 12.0, pal.text_dim, w - 24.0);
-                    paint_text(p, pos2(r.left() + 14.0, r.top() + 45.0), Align2::LEFT_CENTER, &util::format_size(v), 20.0, pal.text, w - 24.0);
+                    widgets::rolling_text(p, ui.ctx(), Id::new(("usage_tile", i)), pos2(r.left() + 14.0, r.top() + 32.0), &util::format_size(v), egui::FontId::proportional(20.0), pal.text);
                 }
             });
             ui.add_space(14.0);

@@ -175,3 +175,4 @@ pub fn smooth_near(ctx: &Context, id: Id, target: f32, rate: f32, max_jump: f32)
     }
     smooth(ctx, id, target, rate)
 }
+

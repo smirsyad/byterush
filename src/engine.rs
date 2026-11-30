@@ -437,6 +437,10 @@ impl Engine {
         v.into_iter().take(n).map(|(_, id, name)| (id, name)).collect()
     }
 
+    pub fn total_size(&self, id: u64) -> Option<u64> {
+        self.0.find(id).and_then(|i| i.rec.lock().total_size)
+    }
+
     pub fn file_path(&self, id: u64) -> Option<std::path::PathBuf> {
         self.0.find(id).map(|i| i.rec.lock().path())
     }
@@ -645,6 +649,11 @@ impl Engine {
 
     pub fn start_background(&self) {
         self.0.rt.spawn(tick_loop(self.0.clone()));
+        self.restart_integration();
+    }
+
+    /// Tries to start the browser integration again (after an error, e.g. a busy port).
+    pub fn retry_integration(&self) {
         self.restart_integration();
     }
 

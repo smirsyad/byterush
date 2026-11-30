@@ -14,6 +14,13 @@ static DROPPED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
 /// True while something with links is dragged over the window.
+/// How many links the drag over the window carries.
+pub fn hover_count() -> usize {
+    HOVER_COUNT.load(Ordering::Relaxed)
+}
+
+static HOVER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn hovering() -> bool {
     HOVER.load(Ordering::Relaxed)
 }
@@ -298,7 +305,9 @@ mod imp {
         (*this).refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1).max(1)
     }
     unsafe extern "system" fn drag_enter(this: *mut Target, obj: *mut c_void, _keys: u32, _pt: PointL, eff: *mut u32) -> i32 {
-        let accept = !extract(obj).is_empty();
+        let links = extract(obj);
+        HOVER_COUNT.store(links.len(), Ordering::Relaxed);
+        let accept = !links.is_empty();
         (*this).accept.store(accept, Ordering::Relaxed);
         *eff = effect(accept, *eff);
         HOVER.store(accept, Ordering::Relaxed);

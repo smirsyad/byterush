@@ -275,7 +275,13 @@ pub fn paint_progress(
             }
             let w = (rect.width() * f).max(rect.height());
             let fill = Rect::from_min_size(rect.min, vec2(w, rect.height()));
-            painter.rect_filled(fill, rad, fade(color, alpha));
+            if active {
+                // Running: the brand gradient, laid over the whole bar and revealed as it fills.
+                let clip = painter.with_clip_rect(fill.intersect(painter.clip_rect()));
+                paint_brand_gradient(&clip, rect, alpha);
+            } else {
+                painter.rect_filled(fill, rad, fade(color, alpha));
+            }
             if active && anim::enabled() {
                 let period = 1.8;
                 let phase = ((time % period) / period) as f32;
@@ -333,13 +339,25 @@ pub fn paint_segments(
         let len = s.end.saturating_sub(s.start).max(1);
         let target = (s.downloaded as f64 / len as f64).min(1.0) as f32;
         let f = anim::smooth_live(ctx, id.with(s.start), target, 6.0);
-        let col = if i % 2 == 0 {
-            pal.accent
-        } else {
-            lerp_color(pal.accent, Color32::WHITE, 0.2)
-        };
+        // Parts take the brand gradient by position; neighbours alternate a touch lighter.
+        let t = (((x0 + x1) * 0.5 - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let col = lerp_color(brand_palette(t), Color32::WHITE, if i % 2 == 0 { 0.0 } else { 0.14 });
         let fill = Rect::from_min_max(pos2(x0, rect.top()), pos2(x0 + (x1 - x0) * f, rect.bottom()));
         clip.rect_filled(fill, 0.0, col);
+        // A part that just finished flashes once.
+        let done_at = ctx.data_mut(|d| {
+            let st = d.get_temp_mut_or_insert_with(id.with(("seg_done", s.start)), || (s.is_done(), f64::NEG_INFINITY));
+            if s.is_done() && !st.0 {
+                st.1 = time;
+            }
+            st.0 = s.is_done();
+            st.1
+        });
+        let flash = 1.0 - ((time - done_at) / 0.6).clamp(0.0, 1.0) as f32;
+        if flash > 0.0 && anim::enabled() {
+            clip.rect_filled(fill, 0.0, fade(Color32::WHITE, 0.55 * flash));
+            ctx.request_repaint();
+        }
         if active && !s.is_done() && f > 0.0 {
             let pulse = 0.5 + 0.5 * ((time * 5.0 + i as f64 * 0.7).sin() as f32);
             clip.rect_filled(
@@ -405,7 +423,14 @@ pub fn paint_graph(
             mesh.add_triangle(a + 1, a + 3, a + 2);
         }
         clip.add(Shape::mesh(mesh));
-        clip.add(Shape::line(pts.clone(), Stroke::new(2.0f32, pal.accent)));
+        // The line in the brand gradient, older samples violet, the live end in the accent.
+        let width = pts.last().map_or(1.0, |l| l.x) - pts.first().map_or(0.0, |f| f.x);
+        let x0 = pts.first().map_or(0.0, |f| f.x);
+        for w in pts.windows(2) {
+            let t = if width > 0.0 { ((w[0].x - x0) / width).clamp(0.0, 1.0) } else { 1.0 };
+            let col = lerp_color(brand_palette(0.1 + 0.6 * t), pal.accent, t * t);
+            clip.line_segment([w[0], w[1]], Stroke::new(2.0f32, col));
+        }
 
         if active {
             // The live point is where the line crosses the right edge.
@@ -419,6 +444,9 @@ pub fn paint_graph(
             let head = pos2(plot.right(), mix(a.y, b.y, t));
             let pulse = ((time * 1.4) % 1.0) as f32;
             dot(painter, head, 3.0 + 8.0 * pulse, fade(pal.accent, 0.35 * (1.0 - pulse)));
+            // A soft glow around the live point.
+            dot(painter, head, 10.0, fade(pal.accent, 0.08));
+            dot(painter, head, 6.5, fade(pal.accent, 0.16));
             dot(painter, head, 3.5, pal.accent);
         }
     } else {
@@ -841,4 +869,53 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, en
     } else {
         resp
     }
+}
+
+/// Draws `text` with its left-top at `pos`. When the text changes, the old value rolls up and
+/// out while the new one rolls in from below (a quarter second), like an odometer. Returns the
+/// width of the current text.
+pub fn rolling_text(painter: &Painter, ctx: &Context, id: Id, pos: Pos2, text: &str, font: FontId, color: Color32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let (prev, since) = ctx.data_mut(|d| {
+        let st = d.get_temp_mut_or_insert_with(id, || (text.to_string(), String::new(), f64::NEG_INFINITY));
+        if st.0 != text {
+            st.1 = std::mem::replace(&mut st.0, text.to_string());
+            st.2 = now;
+        }
+        (st.1.clone(), st.2)
+    });
+    let galley = painter.layout_no_wrap(text.to_string(), font.clone(), color);
+    let (w, h) = (galley.size().x, galley.size().y);
+    let t = if anim::enabled() { ((now - since) / 0.25).clamp(0.0, 1.0) as f32 } else { 1.0 };
+    if t >= 1.0 {
+        painter.galley(pos, galley, color);
+        return w;
+    }
+    let e = anim::ease_out_cubic(t);
+    let old = painter.layout_no_wrap(prev, font, color);
+    let line = Rect::from_min_size(pos - vec2(2.0, 0.0), vec2(w.max(old.size().x) + 4.0, h));
+    let clip = painter.with_clip_rect(line.intersect(painter.clip_rect()));
+    clip.galley(pos - vec2(0.0, h * e), old, fade(color, 1.0 - e));
+    clip.galley(pos + vec2(0.0, h * (1.0 - e)), galley, fade(color, e));
+    ctx.request_repaint();
+    w
+}
+
+/// Fills `rect` with the logo's violet -> blue -> cyan gradient, left to right.
+pub fn paint_brand_gradient(painter: &Painter, rect: Rect, alpha: f32) {
+    use super::theme::{BRAND_A, BRAND_B, BRAND_MID};
+    let mut mesh = egui::Mesh::default();
+    let stops = [(0.0, BRAND_A), (0.5, BRAND_MID), (1.0, BRAND_B)];
+    for (i, (t, c)) in stops.iter().enumerate() {
+        let x = rect.left() + rect.width() * t;
+        let c = fade(*c, alpha);
+        mesh.colored_vertex(pos2(x, rect.top()), c);
+        mesh.colored_vertex(pos2(x, rect.bottom()), c);
+        if i > 0 {
+            let k = (i * 2) as u32;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
 }

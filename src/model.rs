@@ -346,6 +346,8 @@ pub struct Settings {
     pub ui_zoom: f32,
     /// Height of the details panel (drag its top edge).
     pub details_h: f32,
+    /// Confetti when a download over 1 GB or a whole queue finishes.
+    pub celebrate: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -400,6 +402,7 @@ impl Default for Settings {
             check_updates: true,
             ui_zoom: 1.0,
             details_h: 246.0,
+            celebrate: false,
         }
     }
 }
