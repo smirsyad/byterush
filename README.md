@@ -158,11 +158,15 @@ Chinese and Japanese use Windows’ own fonts (Microsoft YaHei, Yu Gothic) as fa
 - **Space** pauses or resumes the selection, **Delete** removes it, **double-click** opens a finished file
 - **Right-click** a row for open, show in folder, resume, pause, download again, move to queue, copy link and delete
 
-Scripts can send links too:
+From the command line, or from scripts:
 
 ```sh
+ByteRush.exe --add https://example.com/file.zip      # a link (repeat --add for more)
+ByteRush.exe links.txt                               # every link in a text file or .url shortcut
 curl -X POST http://127.0.0.1:15160/add -d '{"url":"https://example.com/file.zip"}'
 ```
+
+If ByteRush is already running, the links go to it; otherwise it starts with them in the New download dialog. The installer also adds ByteRush to Explorer's **Send to** menu (select `.url` shortcuts or link lists → Send to → ByteRush).
 
 ## Building
 

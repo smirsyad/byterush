@@ -102,7 +102,7 @@ pub fn clipboard_changed(enabled: bool) {
 }
 
 /// Links from a dropped file: an internet shortcut's URL, or the links in a text file.
-fn links_in_file(path: &std::path::Path) -> Vec<String> {
+pub fn links_in_file(path: &std::path::Path) -> Vec<String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "url" => std::fs::read_to_string(path)

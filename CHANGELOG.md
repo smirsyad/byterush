@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2 (2026-11-30)
+
+- **Resume when the connection is back** (Settings → General, on by default): downloads that stopped because the network went away continue on their own once their server is reachable again.
+- **Disk-full guard**: downloads pause, with a notification, when their drive gets down to its last 300 MB, instead of failing halfway through a write.
+- **On a metered connection** and **On battery power** (Settings → General): keep going, slow down to 1 MB/s, or pause. Paused downloads continue when the connection or power changes back, and the status bar shows when this is in effect.
+- **Speed limit per download**: right-click a download → Speed limit (256 KB/s to 10 MB/s, or none). It applies straight away and is remembered.
+- **When a file already exists**: the New download dialog says so and lets you keep both (the new one is renamed) or replace it; Settings → General sets the default.
+- **Command line and Send to**: `ByteRush.exe --add <link>`, plain links, or files holding links (`.url` shortcuts, `.txt` lists) open in the New download dialog, in the ByteRush that's already running if there is one. The installer adds ByteRush to Explorer's **Send to** menu.
+- **Export and import** (Settings → General): one file with your download list, queues and settings, to keep as a backup or move to another PC. Importing skips downloads you already have.
+- **Scan finished downloads** (Settings → General, off by default): Microsoft Defender checks each finished file and warns you if it finds a threat.
+
 ## 0.2.1 (2026-11-30)
 
 - Narrowing the window no longer makes list columns vanish: they fold away smoothly (and come back when it widens).

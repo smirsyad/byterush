@@ -43,7 +43,43 @@ pub enum Event {
     UpdateAvailable { version: String },
     /// A finished download was checked against the checksum given for it.
     ChecksumChecked { name: String, ok: bool },
+    /// Downloads paused because their drive is almost full.
+    DiskFull { free: u64 },
+    /// Microsoft Defender scanned a finished download.
+    Scanned { name: String, result: ScanResult },
+    /// The network is back: downloads that had stopped because of it continue.
+    NetworkResumed { names: Vec<String> },
+    /// Metered connection / battery: downloads slowed down, paused, or back to normal.
+    Restriction(Restriction),
 }
+
+/// What a metered connection or battery power currently does to downloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Restriction {
+    pub action: PowerAction,
+    /// The reason is a metered connection (else battery power).
+    pub metered: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanResult {
+    Clean,
+    Threat,
+    /// Defender isn't there or didn't run (another antivirus, or turned off).
+    Unavailable,
+}
+
+/// What an import added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub downloads: usize,
+    pub queues: usize,
+}
+
+/// Below this much free space on its drive, a running download pauses.
+const DISK_RESERVE: u64 = 300 * 1024 * 1024;
+/// "Slow down" on a metered connection or battery: the overall limit.
+const SLOW_RATE: u64 = 1024 * 1024;
 
 /// Result of the update check.
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +163,8 @@ pub struct AddOptions {
     pub headers: Headers,
     /// Expected checksum (from `util::parse_checksum`), checked when the download finishes.
     pub checksum: Option<String>,
+    /// A file of that name already in the folder is replaced (else the new one is renamed).
+    pub overwrite: bool,
 }
 
 fn with_headers(mut req: reqwest::RequestBuilder, headers: &Headers) -> reqwest::RequestBuilder {
@@ -203,6 +241,10 @@ pub struct Item {
     limiter: Limiter,
     task: Mutex<Option<CancellationToken>>,
     user_paused: AtomicBool,
+    /// Failed because the network went away: resumes once it's back (if enabled).
+    net_failed: AtomicBool,
+    /// Paused because of a metered connection or battery: resumes when that ends.
+    policy_paused: AtomicBool,
     /// Mirrors `task.is_some()` so the UI can check it every frame without locking.
     running: AtomicBool,
     /// Bumped whenever the record changes in a way the UI should pick up.
@@ -219,6 +261,8 @@ impl Item {
             counter: AtomicU64::new(0),
             task: Mutex::new(None),
             user_paused: AtomicBool::new(false),
+            net_failed: AtomicBool::new(false),
+            policy_paused: AtomicBool::new(false),
             running: AtomicBool::new(false),
             version: AtomicU64::new(0),
         })
@@ -285,6 +329,9 @@ pub struct Inner {
     /// Bytes downloaded per local day ("YYYY-MM-DD"), about the last 13 months.
     usage: Mutex<std::collections::BTreeMap<String, u64>>,
     update: Mutex<UpdateState>,
+    restriction: Mutex<Restriction>,
+    /// A reconnection check is in flight.
+    net_probe: AtomicBool,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -298,6 +345,11 @@ pub struct Engine(Arc<Inner>);
 /// hand-over, no Start with Windows changes).
 pub fn isolated() -> bool {
     std::env::var_os("BYTERUSH_DATA_DIR").is_some()
+}
+
+/// Where the saved state lives (see `data_dir`).
+pub fn data_file() -> PathBuf {
+    data_dir().join("state.json")
 }
 
 fn data_dir() -> PathBuf {
@@ -379,6 +431,8 @@ impl Engine {
             queues: RwLock::new(queues),
             usage: Mutex::new(usage),
             update: Mutex::new(UpdateState::Unknown),
+            restriction: Mutex::new(Restriction::default()),
+            net_probe: AtomicBool::new(false),
             settings: RwLock::new(settings),
             global,
             events: Mutex::new(Vec::new()),
@@ -471,6 +525,104 @@ impl Engine {
 
     pub fn file_path(&self, id: u64) -> Option<std::path::PathBuf> {
         self.0.find(id).map(|i| i.rec.lock().path())
+    }
+
+    /// Writes the download list, queues, settings and usage to `path` (a backup, or to move
+    /// to another PC).
+    pub fn export(&self, path: &std::path::Path) -> Result<()> {
+        let inner = &self.0;
+        let persist = Persist {
+            next_id: inner.next_id.load(Relaxed),
+            downloads: inner.items.read().iter().map(|i| i.rec.lock().clone()).collect(),
+            queues: inner.queues.read().clone(),
+            settings: inner.settings.read().clone(),
+            usage: inner.usage.lock().clone(),
+        };
+        std::fs::write(path, serde_json::to_vec_pretty(&persist)?).with_context(|| format!("cannot write {}", path.display()))
+    }
+
+    /// Adds what an export file has: downloads not already in the list (same link and file),
+    /// queues by name, settings (except this PC's window layout and Start with Windows), and
+    /// usage. Downloads that were running come in paused.
+    pub fn import(&self, path: &std::path::Path) -> Result<ImportSummary> {
+        let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let p: Persist = serde_json::from_slice(&bytes).context("not a ByteRush export")?;
+        let inner = &self.0;
+        let mut summary = ImportSummary::default();
+        // Queues: same name means the same queue; new ones get new ids.
+        let mut queue_map = std::collections::HashMap::new();
+        {
+            let mut queues = inner.queues.write();
+            for q in p.queues {
+                let id = match queues.iter().find(|e| e.name == q.name) {
+                    Some(e) => e.id,
+                    None => {
+                        let id = inner.next_id.fetch_add(1, Relaxed);
+                        queues.push(Queue { id, active: false, ..q.clone() });
+                        summary.queues += 1;
+                        id
+                    }
+                };
+                queue_map.insert(q.id, id);
+            }
+        }
+        {
+            let mut items = inner.items.write();
+            let known: std::collections::HashSet<(String, PathBuf)> =
+                items.iter().map(|i| { let r = i.rec.lock(); (r.url.clone(), r.path()) }).collect();
+            for mut rec in p.downloads {
+                if known.contains(&(rec.url.clone(), rec.path())) {
+                    continue;
+                }
+                rec.id = inner.next_id.fetch_add(1, Relaxed);
+                rec.queue_id = rec.queue_id.and_then(|q| queue_map.get(&q).copied());
+                if matches!(rec.status, Status::Downloading | Status::Connecting) {
+                    rec.status = Status::Stopped;
+                }
+                items.push(Item::new(rec));
+                summary.downloads += 1;
+            }
+        }
+        {
+            let mut s = inner.settings.write();
+            let keep = s.clone();
+            *s = Settings {
+                window: keep.window,
+                columns: keep.columns.clone(),
+                start_with_windows: keep.start_with_windows,
+                onboarding_done: true,
+                ..p.settings
+            };
+        }
+        {
+            let mut usage = inner.usage.lock();
+            for (day, bytes) in p.usage {
+                let e = usage.entry(day).or_insert(0);
+                *e = (*e).max(bytes);
+            }
+        }
+        inner.apply_global_rate();
+        inner.generation.fetch_add(1, Relaxed);
+        inner.mark_dirty();
+        inner.repaint();
+        Ok(summary)
+    }
+
+    /// What a metered connection or battery power currently does to downloads.
+    pub fn restriction(&self) -> Restriction {
+        *self.0.restriction.lock()
+    }
+
+    /// Sets a speed limit for these downloads (KB/s, 0 for none). Applies at once.
+    pub fn set_speed_limit(&self, ids: &[u64], kbps: u64) {
+        for id in ids {
+            if let Some(item) = self.0.find(*id) {
+                item.rec.lock().speed_limit_kbps = kbps;
+                item.limiter.set_rate(kbps.saturating_mul(1024));
+                item.touch();
+            }
+        }
+        self.0.mark_dirty();
     }
 
     /// Pauses every running download.
@@ -725,7 +877,7 @@ impl Engine {
 
     pub fn update_settings(&self, s: Settings) {
         let old = std::mem::replace(&mut *self.0.settings.write(), s.clone());
-        self.0.global.set_rate(global_rate(&s));
+        self.0.apply_global_rate();
         if old.integration != s.integration || old.port != s.port {
             self.restart_integration();
         }
@@ -754,7 +906,13 @@ impl Engine {
                     (r.save_dir == o.save_dir).then(|| r.file_name.to_lowercase())
                 })
                 .collect();
-            util::unique_name(&o.save_dir, &base, |c| taken.contains(&c.to_lowercase()))
+            let in_list = taken.contains(&base.to_lowercase());
+            if o.overwrite && !in_list {
+                // Replacing a file on disk is fine; another download in the list keeps its name.
+                base.clone()
+            } else {
+                util::unique_name(&o.save_dir, &base, |c| taken.contains(&c.to_lowercase()))
+            }
         };
         let id = inner.next_id.fetch_add(1, Relaxed);
         let rec = DownloadRecord {
@@ -786,9 +944,17 @@ impl Engine {
     }
 
     pub fn start(&self, id: u64) {
+        if let Some(i) = self.0.find(id) {
+            i.net_failed.store(false, Relaxed);
+            i.policy_paused.store(false, Relaxed);
+        }
         self.0.start(id);
     }
     pub fn pause(&self, id: u64) {
+        if let Some(i) = self.0.find(id) {
+            i.net_failed.store(false, Relaxed);
+            i.policy_paused.store(false, Relaxed);
+        }
         self.0.pause(id);
     }
     pub fn restart(&self, id: u64) {
@@ -1022,6 +1188,160 @@ impl Engine {
     }
 }
 
+impl Inner {
+    /// The overall limit: the user's, tightened to 1 MB/s while "Slow down" is in effect.
+    fn apply_global_rate(&self) {
+        let user = global_rate(&self.settings.read());
+        let slow = self.restriction.lock().action == PowerAction::SlowDown;
+        self.global.set_rate(match (slow, user) {
+            (false, r) => r,
+            (true, 0) => SLOW_RATE,
+            (true, r) => r.min(SLOW_RATE),
+        });
+    }
+
+    /// Metered connection / battery: works out what applies now and acts on a change.
+    fn tick_restriction(self: &Arc<Self>) {
+        let s = self.settings.read().clone();
+        let metered = s.on_metered != PowerAction::Continue && crate::win32::is_metered();
+        let battery = s.on_battery != PowerAction::Continue && crate::win32::on_battery();
+        let m = if metered { s.on_metered } else { PowerAction::Continue };
+        let b = if battery { s.on_battery } else { PowerAction::Continue };
+        let now = Restriction { action: m.max(b), metered: m >= b && metered };
+        let before = std::mem::replace(&mut *self.restriction.lock(), now);
+        if before == now {
+            return;
+        }
+        self.apply_global_rate();
+        if now.action == PowerAction::Pause && before.action != PowerAction::Pause {
+            let running: Vec<Arc<Item>> = self.items.read().iter().filter(|i| i.is_running()).cloned().collect();
+            for item in running {
+                item.policy_paused.store(true, Relaxed);
+                self.pause(item.id);
+            }
+        }
+        if before.action == PowerAction::Pause && now.action != PowerAction::Pause {
+            let waiting: Vec<u64> = self.items.read().iter().filter(|i| i.policy_paused.swap(false, Relaxed)).map(|i| i.id).collect();
+            for id in waiting {
+                self.start(id);
+            }
+        }
+        self.push_event(Event::Restriction(now));
+    }
+
+    /// Pauses running downloads whose drive is almost full (checked every 2 s).
+    fn tick_disk(&self) {
+        let running: Vec<Arc<Item>> = self.items.read().iter().filter(|i| i.is_running()).cloned().collect();
+        let mut low: Option<u64> = None;
+        for item in running {
+            let dir = item.rec.lock().save_dir.clone();
+            if let Some(free) = crate::win32::disk_free(&dir) {
+                if free < DISK_RESERVE {
+                    self.pause(item.id);
+                    low = Some(low.map_or(free, |l| l.min(free)));
+                }
+            }
+        }
+        if let Some(free) = low {
+            self.push_event(Event::DiskFull { free });
+        }
+    }
+
+    /// Downloads that failed because the network went away: once their server answers
+    /// again, they continue (checked every 5 s, one check at a time).
+    fn tick_reconnect(self: &Arc<Self>) {
+        if !self.settings.read().auto_resume || self.net_probe.load(Relaxed) {
+            return;
+        }
+        let failed: Vec<(u64, String, String)> = self
+            .items
+            .read()
+            .iter()
+            .filter(|i| i.net_failed.load(Relaxed) && !i.is_running())
+            .filter_map(|i| {
+                let r = i.rec.lock();
+                matches!(r.status, Status::Failed(_)).then(|| (i.id, r.url.clone(), r.file_name.clone()))
+            })
+            .collect();
+        let Some((_, url, _)) = failed.first().cloned() else { return };
+        let Ok(u) = url::Url::parse(&url) else { return };
+        let (Some(host), Some(port)) = (u.host_str().map(str::to_string), u.port_or_known_default()) else { return };
+        self.net_probe.store(true, Relaxed);
+        let inner = self.clone();
+        self.rt.spawn(async move {
+            let ok = matches!(
+                tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect((host.as_str(), port))).await,
+                Ok(Ok(_))
+            );
+            if ok {
+                let mut names = Vec::new();
+                for (id, _, name) in failed {
+                    if let Some(item) = inner.find(id) {
+                        if item.net_failed.swap(false, Relaxed) {
+                            inner.start(id);
+                            names.push(name);
+                        }
+                    }
+                }
+                if !names.is_empty() {
+                    inner.push_event(Event::NetworkResumed { names });
+                }
+            }
+            inner.net_probe.store(false, Relaxed);
+        });
+    }
+}
+
+/// Scans one file with Microsoft Defender's command-line scanner (no window, no automatic
+/// removal: the user decides). Exit code 0: clean, 2: a threat was found.
+fn scan_with_defender(path: &std::path::Path) -> ScanResult {
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let exe = program_files.join("Windows Defender").join("MpCmdRun.exe");
+    if !exe.exists() {
+        return ScanResult::Unavailable;
+    }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["-Scan", "-ScanType", "3", "-File"]).arg(path).arg("-DisableRemediation");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match cmd.output().map(|o| o.status.code()) {
+        Ok(Some(0)) => ScanResult::Clean,
+        Ok(Some(2)) => ScanResult::Threat,
+        _ => ScanResult::Unavailable,
+    }
+}
+
+/// Whether a download failed because the network went away (it can continue once it's back).
+fn is_network_error(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind as K;
+    let net = e.chain().any(|c| {
+        if let Some(r) = c.downcast_ref::<reqwest::Error>() {
+            return r.is_connect() || r.is_timeout() || r.is_request() || r.is_body();
+        }
+        if let Some(io) = c.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                K::ConnectionRefused | K::ConnectionReset | K::ConnectionAborted | K::TimedOut | K::NotConnected
+                    | K::BrokenPipe | K::UnexpectedEof | K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown
+            );
+        }
+        false
+    });
+    let text = format!("{e:#}");
+    net || ["connection failed", "connection lost", "connection closed early", "timed out"].iter().any(|t| text.contains(t))
+}
+
+/// Whether a download failed because its drive is full.
+fn is_disk_full(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| matches!(io.raw_os_error(), Some(112) | Some(39)) || io.kind() == std::io::ErrorKind::StorageFull)
+    })
+}
+
 fn global_rate(s: &Settings) -> u64 {
     if s.speed_limit_enabled {
         s.speed_limit_kbps.max(1).saturating_mul(1024)
@@ -1140,6 +1460,9 @@ impl Inner {
     }
 
     fn tick_queues(self: &Arc<Self>) {
+        if self.restriction.lock().action == PowerAction::Pause {
+            return;
+        }
         let active: Vec<(u64, usize, String)> = self
             .queues
             .read()
@@ -1350,6 +1673,13 @@ async fn tick_loop(inner: Arc<Inner>) {
             inner.tick_cleanup();
         }
         if n % 4 == 0 {
+            inner.tick_disk();
+        }
+        if n % 10 == 5 {
+            inner.tick_reconnect();
+            inner.tick_restriction();
+        }
+        if n % 4 == 0 {
             inner.tick_schedule();
             // Structural changes are saved within 2 s; bare progress every 15 s, so a crash
             // loses little without rewriting the whole history twice a second.
@@ -1492,9 +1822,15 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
                 rec.status = Status::Stopped;
                 None
             }
+            Err(e) if is_disk_full(&e) => {
+                // Not a failure: it can continue once there's space. Paused, with a warning.
+                rec.status = Status::Stopped;
+                Some(Event::DiskFull { free: crate::win32::disk_free(&rec.save_dir).unwrap_or(0) })
+            }
             Err(e) => {
                 let msg = short_error(&e);
                 rec.status = Status::Failed(msg.clone());
+                item.net_failed.store(is_network_error(&e), Relaxed);
                 Some(Event::Failed { name, error: msg })
             }
         }
@@ -1516,6 +1852,16 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
     };
     inner.add_usage(rest);
     inner.mark_dirty();
+    // Virus scan (optional): Microsoft Defender checks the finished file.
+    if let Some(Event::Completed { name, path, .. }) = &event {
+        if inner.settings.read().scan_downloads {
+            let (inner, name, path) = (inner.clone(), name.clone(), path.clone());
+            std::thread::spawn(move || {
+                let result = scan_with_defender(&path);
+                inner.push_event(Event::Scanned { name, result });
+            });
+        }
+    }
     // A checksum was given: hash the file off the async threads and report the result.
     if let Some(Event::Completed { name, path, .. }) = &event {
         let expected = item.rec.lock().checksum.clone();

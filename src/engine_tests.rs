@@ -10,7 +10,7 @@ fn rate_limited_server_still_completes_with_fewer_connections() {
     let e = env("ratelimit");
     let data = Arc::new(pattern(6 * 1024 * 1024));
     // Allows 2 downloads at a time (+1 for the probe that may still be closing).
-    let port = e.rt.block_on(serve_full(data.clone(), true, 2, None, 3, usize::MAX));
+    let port = e.rt.block_on(serve_full(data.clone(), true, 2, None, 3, usize::MAX, 0));
     let id = add(&e, port, 8);
     let rec = wait(&e, id, 60, |i| i.rec.lock().status == Status::Completed);
     assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
@@ -27,7 +27,7 @@ async fn serve(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64) -> u16 {
 
 /// Like `serve`, but answers 403 unless the request carries `cookie: <required>`.
 async fn serve_auth(data: Arc<Vec<u8>>, ranges: bool, delay_ms: u64, required: Option<&'static str>) -> u16 {
-    serve_full(data, ranges, delay_ms, required, usize::MAX, usize::MAX).await
+    serve_full(data, ranges, delay_ms, required, usize::MAX, usize::MAX, 0).await
 }
 
 /// Full test server: answers 429 while more than `max_conns` downloads are in flight.
@@ -39,8 +39,10 @@ async fn serve_full(
     max_conns: usize,
     // Ranges starting at or after this byte are served 6x slower (a lagging connection).
     slow_from: usize,
+    // 0: any free port.
+    bind_port: u16,
 ) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l = TcpListener::bind(("127.0.0.1", bind_port)).await.unwrap();
     let port = l.local_addr().unwrap().port();
     let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     tokio::spawn(async move {
@@ -148,6 +150,7 @@ fn env(name: &str) -> Env {
 fn add(e: &Env, port: u16, conns: u8) -> u64 {
     e.engine.add(AddOptions {
         checksum: None,
+        overwrite: false,
         url: format!("http://127.0.0.1:{port}/files/data.bin"),
         file_name: None,
         save_dir: e.dir.clone(),
@@ -272,6 +275,7 @@ fn browser_session_headers_are_forwarded() {
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
         checksum: None,
+        overwrite: false,
         url: format!("http://127.0.0.1:{port}/private/file.bin"),
         file_name: None,
         save_dir: e.dir.clone(),
@@ -300,6 +304,7 @@ fn rejected_browser_headers_fall_back_to_cookie_only() {
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
         checksum: None,
+        overwrite: false,
         url: format!("http://127.0.0.1:{port}/f.bin"),
         file_name: None,
         save_dir: e.dir.clone(),
@@ -446,7 +451,7 @@ fn free_connection_helps_with_the_last_part() {
     let e = env("endgame");
     let data = Arc::new(pattern(3 * 1024 * 1024));
     // The second half comes in 6x slower: its connection lags behind the first.
-    let port = e.rt.block_on(serve_full(data.clone(), true, 4, None, usize::MAX, data.len() / 2));
+    let port = e.rt.block_on(serve_full(data.clone(), true, 4, None, usize::MAX, data.len() / 2, 0));
     let id = add(&e, port, 2);
     let rec = wait(&e, id, 60, |i| {
         let r = i.rec.lock();
@@ -484,6 +489,7 @@ fn bench_real_url() {
     let e = env("realurl");
     let id = e.engine.add(AddOptions {
         checksum: None,
+        overwrite: false,
         url,
         file_name: None,
         save_dir: e.dir.clone(),
@@ -500,4 +506,159 @@ fn bench_real_url() {
     let size = rec.total_size.unwrap_or(0);
     println!("REAL {} MB in {:.1} s = {:.1} MB/s", size / 1_000_000, secs, size as f64 / 1e6 / secs);
     let _ = std::fs::remove_dir_all(&e.dir);
+}
+
+
+/// The network goes away and comes back: a download that failed because nothing answered
+/// continues by itself once its server is reachable again.
+#[test]
+fn download_resumes_when_the_network_is_back() {
+    let e = env("netback");
+    let mut st = e.engine.settings();
+    st.max_retries = 0;
+    st.auto_resume = true;
+    e.engine.update_settings(st);
+    // A port nothing listens on yet.
+    let port = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let id = add(&e, port, 4);
+    let _ = wait(&e, id, 30, |i| matches!(i.rec.lock().status, Status::Failed(_)));
+    let item = e.engine.items().into_iter().find(|i| i.id == id).unwrap();
+    assert!(item.net_failed.load(Relaxed), "a refused connection should count as a network failure");
+    // The "network" comes back.
+    let data = Arc::new(pattern(3 * 1024 * 1024));
+    e.rt.block_on(serve_full(data.clone(), true, 0, None, usize::MAX, usize::MAX, port));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = item.rec.lock().clone();
+        if r.status == Status::Completed {
+            assert_eq!(std::fs::read(r.path()).unwrap(), *data);
+            break;
+        }
+        assert!(Instant::now() < deadline, "did not resume; status {:?}", r.status);
+        // The app's tick loop runs this every 5 s; tests don't start that loop.
+        e.engine.0.tick_reconnect();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A speed limit set on one download while it runs takes effect and is remembered.
+#[test]
+fn per_download_speed_limit() {
+    let e = env("dllimit");
+    let data = Arc::new(pattern(2 * 1024 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let id = e.engine.add(AddOptions {
+        checksum: None,
+        overwrite: false,
+        url: format!("http://127.0.0.1:{port}/files/data.bin"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 4,
+        queue_id: None,
+        start: false,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    });
+    e.engine.set_speed_limit(&[id], 512);
+    let t0 = Instant::now();
+    e.engine.start(id);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    let secs = t0.elapsed().as_secs_f64();
+    assert_eq!(rec.speed_limit_kbps, 512);
+    assert!(secs > 2.8, "2 MB at 512 KB/s should take about 4 s, took {secs:.1} s");
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+#[test]
+fn failure_kinds() {
+    let full = anyhow::Error::from(std::io::Error::from_raw_os_error(112)).context("disk write failed");
+    assert!(is_disk_full(&full));
+    let full2 = anyhow::Error::from(std::io::Error::from_raw_os_error(39));
+    assert!(is_disk_full(&full2));
+    let refused = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)).context("connection failed");
+    assert!(is_network_error(&refused) && !is_disk_full(&refused));
+    let not_found = anyhow::anyhow!("server responded 404 Not Found");
+    assert!(!is_network_error(&not_found));
+}
+
+/// Live values on this machine (opt-in): `cargo test --release power_state -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn power_state() {
+    println!("POWER on battery: {} | metered connection: {}", crate::win32::on_battery(), crate::win32::is_metered());
+}
+
+/// A file of the same name in the folder: "keep both" renames the new download, "replace"
+/// overwrites the old file.
+#[test]
+fn existing_file_keep_both_or_replace() {
+    let e = env("existing");
+    let data = Arc::new(pattern(256 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let old = e.dir.join("data.bin");
+    std::fs::write(&old, b"old file").unwrap();
+    let mut opts = |overwrite: bool| AddOptions {
+        checksum: None,
+        overwrite,
+        url: format!("http://127.0.0.1:{port}/files/data.bin"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 2,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    };
+    let keep = e.engine.add(opts(false));
+    let rec = wait(&e, keep, 30, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(rec.file_name, "data (1).bin");
+    assert_eq!(std::fs::read(&old).unwrap(), b"old file");
+    // Replace: the list already has "data (1).bin", not "data.bin", so the old file is replaced.
+    let _ = &mut opts;
+    let replace = e.engine.add(opts(true));
+    let rec = wait(&e, replace, 30, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(rec.file_name, "data.bin");
+    assert_eq!(std::fs::read(&old).unwrap(), *data);
+}
+
+/// Export, then import into a fresh copy: downloads and queues come over, and importing the
+/// same file again adds nothing.
+#[test]
+fn export_and_import() {
+    let a = env("export");
+    let data = Arc::new(pattern(128 * 1024));
+    let port = a.rt.block_on(serve(data.clone(), true, 0));
+    let id = add(&a, port, 2);
+    wait(&a, id, 30, |i| i.rec.lock().status == Status::Completed);
+    let q = a.engine.add_queue("Nightly");
+    let mut st = a.engine.settings();
+    st.connections = 12;
+    a.engine.update_settings(st);
+    let file = a.dir.join("backup.json");
+    a.engine.export(&file).unwrap();
+
+    let b = env("import");
+    let sum = b.engine.import(&file).unwrap();
+    assert_eq!(sum.downloads, 1);
+    assert!(sum.queues >= 1, "the Nightly queue should come over");
+    assert!(b.engine.queues().iter().any(|x| x.name == "Nightly"));
+    assert_eq!(b.engine.settings().connections, 12);
+    let again = b.engine.import(&file).unwrap();
+    assert_eq!(again.downloads, 0, "importing twice must not duplicate downloads");
+    let _ = q;
+}
+
+/// Microsoft Defender on a harmless file (opt-in; takes a few seconds):
+/// `cargo test --release defender_scan -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn defender_scan() {
+    let p = std::env::temp_dir().join(format!("byterush-scan-{}.txt", std::process::id()));
+    std::fs::write(&p, b"just some harmless text").unwrap();
+    let t = Instant::now();
+    let r = scan_with_defender(&p);
+    println!("DEFENDER harmless file: {r:?} in {:.1} s", t.elapsed().as_secs_f64());
+    let _ = std::fs::remove_file(&p);
 }

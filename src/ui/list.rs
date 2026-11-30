@@ -656,6 +656,25 @@ impl App {
                 }
             }
         });
+        // Speed limit for these downloads (KB/s).
+        let current = row.rec.speed_limit_kbps;
+        ui.menu_button(format!("⏱  {}", tr("menu.limit")), |ui| {
+            let presets: [(u64, String); 7] = [
+                (0, tr("menu.limit_none").to_string()),
+                (256, "256 KB/s".into()),
+                (512, "512 KB/s".into()),
+                (1024, "1 MB/s".into()),
+                (2 * 1024, "2 MB/s".into()),
+                (5 * 1024, "5 MB/s".into()),
+                (10 * 1024, "10 MB/s".into()),
+            ];
+            for (kbps, label) in presets {
+                if ui.selectable_label(current == kbps, label).clicked() {
+                    self.engine.set_speed_limit(&ids, kbps);
+                    ui.close_menu();
+                }
+            }
+        });
         if item(ui, true, "🔗", tr("menu.copy"), "Ctrl+C") {
             self.actions.push(Action::CopyLink(ids.clone()));
             ui.close_menu();

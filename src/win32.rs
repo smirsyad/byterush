@@ -746,6 +746,54 @@ mod imp {
         (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0).then_some(avail)
     }
 
+    /// Running on battery power (a laptop unplugged). False on desktops and when unknown.
+    pub fn on_battery() -> bool {
+        #[repr(C)]
+        #[derive(Default)]
+        struct PowerStatus {
+            ac_line: u8,
+            battery_flag: u8,
+            percent: u8,
+            status_flag: u8,
+            life: u32,
+            full_life: u32,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemPowerStatus(s: *mut PowerStatus) -> i32;
+        }
+        let mut st = PowerStatus::default();
+        unsafe { GetSystemPowerStatus(&mut st) != 0 && st.ac_line == 0 }
+    }
+
+    /// The internet connection is metered (a phone hotspot, or set as metered in Windows), via
+    /// the Network List Manager's cost. False when unknown.
+    pub fn is_metered() -> bool {
+        const CLSID_NETWORK_LIST_MANAGER: Guid = Guid(0xDCB0_0C01, 0x570F, 0x4A9B, [0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B]);
+        const IID_INETWORK_COST_MANAGER: Guid = Guid(0xDCB0_0008, 0x570F, 0x4A9B, [0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B]);
+        // NLM_CONNECTION_COST: FIXED | VARIABLE | OVERDATALIMIT | ROAMING
+        const METERED: u32 = 0x2 | 0x4 | 0x1_0000 | 0x4_0000;
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(reserved: *mut core::ffi::c_void, flags: u32) -> i32;
+        }
+        unsafe {
+            // This runs on worker threads; the multithreaded apartment is fine (repeat-safe).
+            CoInitializeEx(std::ptr::null_mut(), 0);
+            let mut obj: *mut core::ffi::c_void = std::ptr::null_mut();
+            const CLSCTX_ALL: u32 = 0x17;
+            if CoCreateInstance(&CLSID_NETWORK_LIST_MANAGER, std::ptr::null_mut(), CLSCTX_ALL, &IID_INETWORK_COST_MANAGER, &mut obj) < 0 || obj.is_null() {
+                return false;
+            }
+            let o = obj as isize;
+            let mut cost = 0u32;
+            // INetworkCostManager::GetCost = 3 (after IUnknown).
+            let hr = vcall::<unsafe extern "system" fn(isize, *mut u32, *const core::ffi::c_void) -> i32>(o, 3)(o, &mut cost, std::ptr::null());
+            vcall::<unsafe extern "system" fn(isize) -> u32>(o, 2)(o); // Release
+            hr >= 0 && cost & METERED != 0
+        }
+    }
+
     pub fn is_foreground() -> bool {
         #[link(name = "user32")]
         extern "system" {
@@ -797,6 +845,12 @@ mod imp {
         None
     }
     pub fn set_taskbar_badge(_n: usize) {}
+    pub fn on_battery() -> bool {
+        false
+    }
+    pub fn is_metered() -> bool {
+        false
+    }
     pub fn is_foreground() -> bool {
         true
     }

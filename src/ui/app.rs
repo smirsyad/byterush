@@ -153,6 +153,9 @@ pub struct App {
     frames_drawn: u64,
     /// Last text of status bar items, so they can fade out after they're gone.
     pub(crate) sb_texts: HashMap<&'static str, String>,
+    scan_unavailable_told: bool,
+    /// Links from the command line, waiting for the first frame.
+    pending_links: Vec<String>,
     /// A changed window placement waiting to be saved, and when it last changed.
     placement_pending: Option<(WindowPlacement, f64)>,
     /// Perf mode only: which code requested repaints, flushed to the perf log every 5 s.
@@ -161,7 +164,8 @@ pub struct App {
 
 impl App {
     /// `start_in_tray`: launched at sign-in with "Start minimized" on.
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, start_in_tray: bool) -> Self {
+    /// `links`: from the command line; they open in the New download dialog once the window is up.
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, start_in_tray: bool, links: Vec<String>) -> Self {
         crate::perf::note("startup: creating the app (window and renderer are up)");
         if let Some(rs) = &cc.wgpu_render_state {
             let i = rs.adapter.get_info();
@@ -285,6 +289,8 @@ impl App {
             frame_pacing: (None, f64::INFINITY),
             frames_drawn: 0,
             sb_texts: HashMap::new(),
+            scan_unavailable_told: false,
+            pending_links: links,
             repaint_causes: (HashMap::new(), 0.0),
         }
     }
@@ -466,6 +472,50 @@ impl App {
                         let buttons = crate::notify::FileButtons { path, open: tr("toast.open").into(), folder: tr("menu.folder").into() };
                         crate::notify::show_with(tr("notif.done").into(), name, Some(buttons));
                     }
+                }
+                Event::Scanned { name, result } => {
+                    use crate::engine::ScanResult;
+                    match result {
+                        ScanResult::Clean => self.toasts.push(trf("toast.scan_clean", &[("name", &name)]), ToastKind::Success, now),
+                        ScanResult::Threat => {
+                            let msg = trf("toast.scan_threat", &[("name", &name)]);
+                            self.toasts.push(msg.clone(), ToastKind::Error, now);
+                            crate::notify::show(tr("notif.scan_threat").into(), msg);
+                        }
+                        ScanResult::Unavailable => {
+                            // Said once per session, not for every download.
+                            if !self.scan_unavailable_told {
+                                self.scan_unavailable_told = true;
+                                self.toasts.push(tr("toast.scan_unavailable"), ToastKind::Info, now);
+                            }
+                        }
+                    }
+                }
+                Event::DiskFull { free } => {
+                    let msg = trf("toast.disk_full", &[("free", &util::format_size(free))]);
+                    self.toasts.push(msg.clone(), ToastKind::Error, now);
+                    if desktop {
+                        crate::notify::show(tr("notif.disk_full").into(), msg);
+                    }
+                }
+                Event::NetworkResumed { names } => {
+                    let msg = if names.len() == 1 {
+                        trf("toast.net_back_one", &[("name", &names[0])])
+                    } else {
+                        trf("toast.net_back_n", &[("n", &names.len())])
+                    };
+                    self.toasts.push(msg, ToastKind::Success, now);
+                }
+                Event::Restriction(r) => {
+                    use crate::model::PowerAction;
+                    let key = match (r.action, r.metered) {
+                        (PowerAction::Continue, _) => "toast.policy_off",
+                        (PowerAction::SlowDown, true) => "toast.policy_slow_metered",
+                        (PowerAction::SlowDown, false) => "toast.policy_slow_battery",
+                        (PowerAction::Pause, true) => "toast.policy_pause_metered",
+                        (PowerAction::Pause, false) => "toast.policy_pause_battery",
+                    };
+                    self.toasts.push(tr(key), ToastKind::Info, now);
                 }
                 Event::ChecksumChecked { name, ok } => {
                     if ok {
@@ -858,6 +908,7 @@ impl App {
                             size_hint: if single { req.size } else { None },
                             resumable_hint: single && req.resumable,
                             checksum: if single { req.checksum.clone() } else { None },
+                            overwrite: req.overwrite,
                             headers: req.headers.clone(),
                         });
                         self.arrived.insert(new_id, now);
@@ -1073,6 +1124,10 @@ impl eframe::App for App {
         }
         self.settings = self.engine.settings();
         super::tray::sync_after_done();
+        if !self.pending_links.is_empty() {
+            let text = std::mem::take(&mut self.pending_links).join("\n");
+            self.open_add(text, None, Headers::new());
+        }
         {
             let look = (self.settings.theme, self.settings.accent);
             if self.last_look.is_some_and(|l| l != look) && anim::enabled() {

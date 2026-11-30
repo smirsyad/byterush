@@ -260,6 +260,8 @@ pub struct AddRequest {
     pub sort: Option<Settings>,
     /// Expected checksum of a single link's file (normalized), if one was given.
     pub checksum: Option<String>,
+    /// Replace a file of the same name in the folder (else keep both, renaming the new one).
+    pub overwrite: bool,
 }
 
 pub enum AddResult {
@@ -291,6 +293,7 @@ pub struct AddDialog {
     /// The links last checked against the list, and the downloads that already have them.
     dups: (String, Vec<(u64, String)>),
     checksum: String,
+    overwrite: bool,
 }
 
 fn parse_urls(text: &str) -> Vec<String> {
@@ -322,6 +325,7 @@ impl AddDialog {
             sort: s.sort_by_type.then(|| s.clone()),
             dups: (String::new(), Vec::new()),
             checksum: String::new(),
+            overwrite: s.replace_existing,
         }
     }
 
@@ -349,6 +353,7 @@ impl AddDialog {
             headers: self.headers.clone(),
             sort: self.sort.clone(),
             checksum: if urls.len() == 1 { util::parse_checksum(&self.checksum) } else { None },
+            overwrite: self.overwrite,
         })
     }
 
@@ -467,6 +472,16 @@ impl AddDialog {
             };
             if let Some(hint) = hint {
                 ui.label(RichText::new(hint).size(12.0).color(pal.text_dim));
+            }
+            // A file of that name is already there: keep both (rename the new one) or replace it.
+            let name = self.name.trim().to_string();
+            if urls.len() == 1 && !name.is_empty() && std::path::Path::new(self.dir.trim()).join(&name).exists() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(trf("add.exists", &[("name", &name)])).size(12.0).color(pal.warning));
+                let mut idx = usize::from(self.overwrite);
+                if widgets::segmented(ui, pal, Id::new("add_existing"), &[tr("existing.rename"), tr("existing.replace")], &mut idx, 280.0) {
+                    self.overwrite = idx == 1;
+                }
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -591,6 +606,8 @@ pub struct SettingsDialog {
     dir_text: String,
     /// Settings → About → Changelog, once loaded (or loading).
     changelog: Option<Arc<Mutex<ReleasesState>>>,
+    /// Result of the last export or import.
+    backup_msg: Option<String>,
 }
 
 impl SettingsDialog {
@@ -601,7 +618,7 @@ impl SettingsDialog {
     }
 
     pub fn new(s: Settings) -> Self {
-        Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0, changelog: None }
+        Self { open: true, visible: true, dir_text: s.download_dir.display().to_string(), s, tab: 0, changelog: None, backup_msg: None }
     }
 
     /// Returns true when the dialog asks to close.
@@ -631,7 +648,7 @@ impl SettingsDialog {
                         ui.multiply_opacity(1.0 - dist);
                         ui.add_space(dist * 14.0);
                         match self.tab {
-                            0 => self.general(ui, pal),
+                            0 => self.general(ui, pal, engine),
                             1 => self.network(ui, pal),
                             2 => self.appearance(ui, pal),
                             3 => self.integration(ui, pal, engine),
@@ -655,7 +672,7 @@ impl SettingsDialog {
         close || close_requested(ctx, self.open, &out)
     }
 
-    fn general(&mut self, ui: &mut Ui, pal: &Palette) {
+    fn general(&mut self, ui: &mut Ui, pal: &Palette, engine: &Engine) {
         field_label(ui, pal, tr("set.language"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -729,6 +746,61 @@ impl SettingsDialog {
         toggle_row(ui, pal, tr("set.desktop"), tr("set.desktop_sub"), &mut self.s.desktop_notify);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.clipboard"), tr("set.clipboard_sub"), &mut self.s.clipboard_watch);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.auto_resume"), tr("set.auto_resume_sub"), &mut self.s.auto_resume);
+        // Metered connection and battery: keep going, slow down, or pause.
+        let actions = [PowerAction::Continue, PowerAction::SlowDown, PowerAction::Pause];
+        let labels = [tr("power.continue"), tr("power.slow"), tr("power.pause")];
+        for (title, id, value) in [
+            (tr("set.metered"), "power_metered", &mut self.s.on_metered),
+            (tr("set.battery"), "power_battery", &mut self.s.on_battery),
+        ] {
+            ui.add_space(8.0);
+            field_label(ui, pal, title);
+            let mut idx = actions.iter().position(|a| a == value).unwrap_or(0);
+            if widgets::segmented(ui, pal, Id::new(id), &labels, &mut idx, ui.available_width().min(460.0)) {
+                *value = actions[idx];
+            }
+        }
+        ui.label(RichText::new(tr("set.power_sub")).size(12.0).color(pal.text_faint));
+        ui.add_space(8.0);
+        field_label(ui, pal, tr("set.existing"));
+        let mut idx = usize::from(self.s.replace_existing);
+        if widgets::segmented(ui, pal, Id::new("set_existing"), &[tr("existing.rename"), tr("existing.replace")], &mut idx, ui.available_width().min(460.0)) {
+            self.s.replace_existing = idx == 1;
+        }
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.scan"), tr("set.scan_sub"), &mut self.s.scan_downloads);
+        // Back up / move to another PC.
+        ui.add_space(10.0);
+        field_label(ui, pal, tr("set.backup"));
+        ui.label(RichText::new(tr("set.backup_sub")).size(12.0).color(pal.text_faint));
+        ui.horizontal(|ui| {
+            if widgets::button(ui, pal, tr("set.export"), Kind::Secondary, true).clicked() {
+                if let Some(path) = rfd::FileDialog::new().set_file_name("ByteRush-backup.json").add_filter("ByteRush backup", &["json"]).save_file() {
+                    self.backup_msg = Some(match engine.export(&path) {
+                        Ok(()) => trf("set.exported", &[("file", &path.display())]),
+                        Err(e) => trf("set.backup_failed", &[("error", &format!("{e:#}"))]),
+                    });
+                }
+            }
+            if widgets::button(ui, pal, tr("set.import"), Kind::Secondary, true).clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("ByteRush backup", &["json"]).pick_file() {
+                    self.backup_msg = Some(match engine.import(&path) {
+                        Ok(sum) => {
+                            // The imported settings are now the current ones; don't overwrite them.
+                            self.s = engine.settings();
+                            self.dir_text = self.s.download_dir.display().to_string();
+                            trf("set.imported", &[("n", &sum.downloads), ("q", &sum.queues)])
+                        }
+                        Err(e) => trf("set.backup_failed", &[("error", &format!("{e:#}"))]),
+                    });
+                }
+            }
+        });
+        if let Some(msg) = &self.backup_msg {
+            ui.label(RichText::new(msg).size(12.0).color(pal.text_dim));
+        }
     }
 
     fn network(&mut self, ui: &mut Ui, pal: &Palette) {

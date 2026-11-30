@@ -609,6 +609,29 @@ impl App {
                 right_start = r.left();
             }
         }
+        // Metered connection / battery in effect: "Paused: on battery" (click: the settings).
+        let policy = self.engine.restriction();
+        let policy_text = {
+            use crate::model::PowerAction;
+            match (policy.action, policy.metered) {
+                (PowerAction::Continue, _) => None,
+                (PowerAction::SlowDown, true) => Some(tr("sb.policy_slow_metered").to_string()),
+                (PowerAction::SlowDown, false) => Some(tr("sb.policy_slow_battery").to_string()),
+                (PowerAction::Pause, true) => Some(tr("sb.policy_pause_metered").to_string()),
+                (PowerAction::Pause, false) => Some(tr("sb.policy_pause_battery").to_string()),
+            }
+        };
+        if let Some((text, a)) = self.sb_fade(&ctx, "policy", policy_text) {
+            let g = galley(text, fade(pal.warning, a));
+            let x0 = anim::smooth(&ctx, Id::new("sb_x_policy"), rx - g.size().x, 14.0);
+            let r = Rect::from_min_size(pos2(x0, top), g.size());
+            if hit(ui, "policy", r, tr("sb.policy_tip")).clicked() {
+                self.actions.push(Action::OpenSettingsTab(0));
+            }
+            painter.galley(r.min, g, pal.warning);
+            rx = r.left() - 18.0;
+            right_start = r.left();
+        }
         // "Then: shut down" while that's armed in the tray menu; click to cancel.
         let after = super::tray::after_done();
         let after_text = (after != 0).then(|| format!("{}  ✕", if after == 2 { tr("sb.after_shutdown") } else { tr("sb.after_sleep") }));

@@ -16,6 +16,12 @@ fn main() -> eframe::Result<()> {
     let at_sign_in = autostart::launched_at_sign_in();
     // A relaunch after a renderer failed to start (see below) runs while the failed copy exits.
     let stage: u8 = std::env::var("BYTERUSH_RENDER_STAGE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // Links from the command line (`--add <url>`, bare links, or files holding links, as Explorer's
+    // Send to passes them): a running ByteRush gets them through its local endpoint.
+    let links = if stage == 0 { cli_links() } else { Vec::new() };
+    if !links.is_empty() && forward_links(&links) {
+        return Ok(());
+    }
     if !engine::isolated() && !win32::claim_single_instance() && stage == 0 {
         // A sign-in launch finding ByteRush already open must not pop its window up.
         if !at_sign_in {
@@ -92,7 +98,7 @@ fn main() -> eframe::Result<()> {
     let result = if fail_test {
         Err(eframe::Error::AppCreation("test: renderer failure".into()))
     } else {
-        eframe::run_native("ByteRush", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine, start_in_tray)))))
+        eframe::run_native("ByteRush", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine, start_in_tray, links)))))
     };
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     // The renderer couldn't start (no usable GPU driver, a broken one, a VM): try the next one
@@ -146,6 +152,58 @@ fn pick_renderer(stage: u8) -> (eframe::Renderer, eframe::wgpu::Backends) {
         return (wgpu_r, Backends::DX12);
     }
     (glow_r, Backends::VULKAN)
+}
+
+/// Links given on the command line: `--add <url>`, bare http(s) links, and files that hold
+/// links (`.url` shortcuts, `.txt` lists), which is what Explorer's Send to passes.
+fn cli_links() -> Vec<String> {
+    let mut links = Vec::new();
+    let mut args = std::env::args_os().skip(1).peekable();
+    while let Some(a) = args.next() {
+        let s = a.to_string_lossy().to_string();
+        match s.as_str() {
+            "--add" => {
+                if let Some(u) = args.next() {
+                    links.extend(dropzone::links_in(&u.to_string_lossy()));
+                }
+            }
+            "--autostart" => {}
+            _ if s.starts_with("http://") || s.starts_with("https://") => links.extend(dropzone::links_in(&s)),
+            _ => {
+                let p = std::path::PathBuf::from(&a);
+                if p.is_file() {
+                    links.extend(dropzone::links_in_file(&p));
+                }
+            }
+        }
+    }
+    links.dedup();
+    links
+}
+
+/// Hands links to a ByteRush that's already running, through its local browser-integration
+/// endpoint (127.0.0.1, the port from its settings). True when it took them.
+fn forward_links(links: &[String]) -> bool {
+    use std::io::{Read, Write};
+    let port = std::fs::read(engine::data_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("settings")?.get("port")?.as_u64())
+        .unwrap_or(15160) as u16;
+    let body = serde_json::json!({ "urls": links }).to_string();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(800)) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+    let req = format!(
+        "POST /add HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut resp = String::new();
+    let _ = s.take(256).read_to_string(&mut resp);
+    resp.starts_with("HTTP/1.1 200")
 }
 
 fn window_icon() -> Option<egui::IconData> {

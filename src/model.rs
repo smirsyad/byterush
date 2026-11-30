@@ -245,6 +245,16 @@ impl Queue {
     }
 }
 
+/// What downloads do on a metered connection or on battery power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+pub enum PowerAction {
+    #[default]
+    Continue,
+    /// Limited to 1 MB/s overall.
+    SlowDown,
+    Pause,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloseAction {
     /// Ask the first time (and every time, unless the user ticks "remember").
@@ -348,6 +358,14 @@ pub struct Settings {
     pub details_h: f32,
     /// Confetti when a download over 1 GB or a whole queue finishes.
     pub celebrate: bool,
+    /// Continue downloads that stopped because the network went away, once it's back.
+    pub auto_resume: bool,
+    pub on_metered: PowerAction,
+    pub on_battery: PowerAction,
+    /// When a new download's file already exists: replace it (else keep both, renaming).
+    pub replace_existing: bool,
+    /// Scan finished downloads with Microsoft Defender.
+    pub scan_downloads: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,6 +421,11 @@ impl Default for Settings {
             ui_zoom: 1.0,
             details_h: 246.0,
             celebrate: false,
+            auto_resume: true,
+            on_metered: PowerAction::Continue,
+            on_battery: PowerAction::Continue,
+            replace_existing: false,
+            scan_downloads: false,
         }
     }
 }
