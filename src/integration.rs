@@ -7,6 +7,7 @@
 //!   POST /add   {"url": "...", "urls": ["..."], "name": "...", "referrer": "...",
 //!                "headers": {"cookie": "...", "referer": "...", "user-agent": "..."},
 //!                "checksum": "<hex>"}   (checksum: one link only, e.g. from the download page)
+//!                "checksums": {"<url>": "<hex>", …}  (several links: each one's, from the page)
 //!               (or plain text, one link per line)
 //!
 //! Only cookie, referer, user-agent, origin and accept-language headers are accepted.
@@ -106,11 +107,11 @@ async fn handle(inner: Arc<Inner>, mut sock: TcpStream) -> std::io::Result<()> {
                     _ => {}
                 }
             }
-            accept(&inner, urls, name, Headers::new(), None)
+            accept(&inner, urls, name, Headers::new(), None, Vec::new())
         }
         ("POST", "/add") => {
-            let (urls, name, headers, checksum) = parse_body(&body);
-            accept(&inner, urls, name, headers, checksum)
+            let (urls, name, headers, checksum, checksums) = parse_body(&body);
+            accept(&inner, urls, name, headers, checksum, checksums)
         }
         _ => ("404 Not Found", r#"{"ok":false,"error":"not found"}"#.into()),
     };
@@ -149,7 +150,10 @@ fn parse_headers(v: &serde_json::Value) -> Headers {
     out
 }
 
-fn parse_body(body: &str) -> (Vec<String>, Option<String>, Headers, Option<String>) {
+/// A body's links, name, headers, one link's checksum, and several links' checksums.
+type Body = (Vec<String>, Option<String>, Headers, Option<String>, Vec<(String, String)>);
+
+fn parse_body(body: &str) -> Body {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
         let mut urls = Vec::new();
         if let Some(u) = v.get("url").and_then(|u| u.as_str()) {
@@ -169,17 +173,35 @@ fn parse_body(body: &str) -> (Vec<String>, Option<String>, Headers, Option<Strin
             .and_then(|c| c.as_str())
             .and_then(crate::util::parse_checksum)
             .filter(|_| urls.len() == 1);
-        return (urls, name, parse_headers(&v), checksum);
+        // Several links: each link's own checksum from the page, for links in this request only.
+        let checksums = v
+            .get("checksums")
+            .and_then(|c| c.as_object())
+            .map(|m| {
+                m.iter()
+                    .filter(|(u, _)| urls.contains(*u))
+                    .filter_map(|(u, h)| Some((u.clone(), crate::util::parse_checksum(h.as_str()?)?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return (urls, name, parse_headers(&v), checksum, checksums);
     }
     let urls = body
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    (urls, None, Headers::new(), None)
+    (urls, None, Headers::new(), None, Vec::new())
 }
 
-fn accept(inner: &Inner, urls: Vec<String>, name: Option<String>, headers: Headers, checksum: Option<String>) -> (&'static str, String) {
+fn accept(
+    inner: &Inner,
+    urls: Vec<String>,
+    name: Option<String>,
+    headers: Headers,
+    checksum: Option<String>,
+    checksums: Vec<(String, String)>,
+) -> (&'static str, String) {
     let urls: Vec<String> = urls
         .into_iter()
         .map(|u| u.trim().to_string())
@@ -190,7 +212,8 @@ fn accept(inner: &Inner, urls: Vec<String>, name: Option<String>, headers: Heade
     }
     let n = urls.len();
     let checksum = checksum.filter(|_| urls.len() == 1);
-    inner.push_event(Event::AddRequest { urls, name, headers, checksum });
+    let checksums = if urls.len() > 1 { checksums } else { Vec::new() };
+    inner.push_event(Event::AddRequest { urls, name, headers, checksum, checksums });
     ("200 OK", format!(r#"{{"ok":true,"accepted":{n}}}"#))
 }
 
@@ -201,10 +224,21 @@ mod tests {
     #[test]
     fn checksum_field() {
         let h = "a".repeat(64);
-        let (urls, _, _, ck) = parse_body(&format!(r#"{{"urls":["https://x.org/a.zip"],"checksum":"{h}"}}"#));
+        let (urls, _, _, ck, _) = parse_body(&format!(r#"{{"urls":["https://x.org/a.zip"],"checksum":"{h}"}}"#));
         assert_eq!((urls.len(), ck.as_deref()), (1, Some(h.as_str())));
         // Not a hash, or more than one link: dropped.
         assert_eq!(parse_body(r#"{"urls":["https://x.org/a.zip"],"checksum":"nope"}"#).3, None);
         assert_eq!(parse_body(&format!(r#"{{"urls":["https://x.org/a","https://x.org/b"],"checksum":"{h}"}}"#)).3, None);
+    }
+
+    #[test]
+    fn checksums_for_several_links() {
+        let (a, b) = ("a".repeat(64), "b".repeat(40));
+        let body = format!(
+            r#"{{"urls":["https://x.org/a.zip","https://x.org/b.zip"],"checksums":{{"https://x.org/a.zip":"{a}","https://x.org/b.zip":"{b}","https://elsewhere.org/c.zip":"{a}","https://x.org/a.zip#bad":"zz"}}}}"#
+        );
+        let mut got = parse_body(&body).4;
+        got.sort();
+        assert_eq!(got, vec![("https://x.org/a.zip".to_string(), a), ("https://x.org/b.zip".to_string(), b)]);
     }
 }

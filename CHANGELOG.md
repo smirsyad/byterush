@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.4 (2026-12-01)
+
+- **Retry failed downloads** (Settings → General, on by default): a download stopped by a server error (5xx, rate limited) tries again after 2, 5 and 10 minutes, up to 3 times. The notification says when, each attempt is in the download's Log, and a planned retry still happens after ByteRush is closed and opened again. Starting or pausing it yourself cancels the plan.
+- **Speed limit per queue** (Queues): one limit shared by all of the queue's running downloads, so a big overnight queue can stay slow while other downloads run at full speed. It applies at once to downloads already running.
+- **The Log is kept**: unfinished and failed downloads keep the last 50 lines of their Log when ByteRush closes, so you can still see why something failed yesterday. Finished downloads don't keep theirs.
+- **Show log**: failure notifications and every download's right-click menu open the details panel on that download's Log.
+- **Check file again** and **Copy checksum** (right-click a finished download that has a checksum): hash the file again, for example after copying it back from a backup, or copy the expected hash.
+- The Log tab's times now sit on the same line as their messages.
+- The details panel remembers its last tab (Info, Connections, Log), and the Log now also notes checksums found in the server's headers or handed over from the New download dialog.
+- **Selection bar**: with several downloads selected, a bar rises from the bottom of the list with how many and their total size, and Resume, Pause, Move to queue and Remove for all of them.
+- **Search highlights the match**: while you search, the matching part of each file name is highlighted.
+- **Clear list moved to the toolbar**: in the Completed view a toolbar button clears the list (files stay on disk; Undo on the notification). The bar above the column headers is gone, so the list no longer jumps down when you open that view.
+- **Date headings in the list**: sorted by date added, downloads are grouped under Today, Yesterday, Earlier this week and Older. Click a heading to fold that group away; it stays folded next time.
+- **Real file icons**: finished downloads show the icon Windows uses for them (your PDF reader's for a .pdf, an installer's own icon), instead of only the category mark.
+- **Unpack zip files** (Settings → General, off by default): a finished .zip is unpacked into a folder named after it, with a notification that opens it. The zip is kept; a zip whose checksum doesn't match isn't unpacked, and nothing is ever written outside the new folder.
+- **Taskbar preview buttons**: point at ByteRush on the taskbar for **Pause all** and **Resume all** under its preview, without opening the window.
+- **Taskbar right-click menu**: right-click ByteRush on the taskbar or in Start for **New download**, **Download the copied link** and **Open downloads folder**. They work whether ByteRush is open or not.
+- **Checksums for "Download all links"** (browser extension 0.1.3): the extension now finds the checksum the page shows for each link, not only for single links, and the New download dialog's downloads are checked against them. A hash it can't tie to one file (several next to it, or one shared by two links) isn't used.
+- **Screen readers, part 2**: the details panel (name and status, link, save location, size, speed, time left, connections, checksum result, each part on the Connections tab), the New download dialog's file card, theme choices, the queue list and the sidebar headings now have names. Notifications are read aloud when they appear (errors straight away), without moving the focus.
+
 ## 0.2.3 (2026-12-01)
 
 - **Checksums found automatically** (Settings → General, on by default): when you add a download, ByteRush looks for the checksum its site publishes (in the server's headers, in checksum files such as `SHA256SUMS` or `file.iso.sha256` next to the download, or GitHub's SHA-256 for release assets) and checks the finished file against it. The New download dialog fills it in and says where it came from. A hash is only used when it clearly belongs to the file, and the lookups go only to the download's own server (and GitHub), without your cookies.

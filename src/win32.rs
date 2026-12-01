@@ -306,6 +306,313 @@ mod imp {
         TASKBAR_LAST.with(|l| l.set((state, done, total)));
     }
 
+
+    // ---------------------------------------------------------------------------------------
+    // Taskbar preview buttons (Pause all / Resume all) and the jump list (right-click menu)
+    // ---------------------------------------------------------------------------------------
+
+    /// Commands from the jump list or the preview buttons (`Command::*` as numbers).
+    pub mod command {
+        pub const NEW: u32 = 1;
+        pub const PASTE: u32 = 2;
+        pub const OPEN_FOLDER: u32 = 3;
+        pub const PAUSE_ALL: u32 = 4;
+        pub const RESUME_ALL: u32 = 5;
+    }
+
+    /// Sent by a second launch with a jump-list task (`--new`, `--paste`, `--open-folder`).
+    fn command_message() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("ByteRush.Command").as_ptr()) })
+    }
+
+    /// Windows sends this when the taskbar button is (re)created, for example after leaving the
+    /// tray: the preview buttons must be added again then.
+    fn taskbar_created_message() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarButtonCreated").as_ptr()) })
+    }
+
+    static ON_COMMAND: std::sync::OnceLock<Box<dyn Fn(u32) + Send + Sync>> = std::sync::OnceLock::new();
+    static THUMBS_ADDED: AtomicBool = AtomicBool::new(false);
+
+    /// Sets what runs (on the UI thread) for a jump-list task or a preview button.
+    pub fn on_command(f: impl Fn(u32) + Send + Sync + 'static) {
+        let _ = ON_COMMAND.set(Box::new(f));
+        command_message();
+        taskbar_created_message();
+    }
+
+    /// Hands a command to the running copy (from a second launch). False if none took it.
+    pub fn send_command(cmd: u32) -> bool {
+        const ASFW_ANY: u32 = u32::MAX;
+        #[link(name = "user32")]
+        extern "system" {
+            fn AllowSetForegroundWindow(pid: u32) -> i32;
+        }
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(HWND_BROADCAST, command_message(), cmd as usize, 0) != 0
+        }
+    }
+
+    /// Handles the commands in the window procedure; true when the message was one of them.
+    fn handle_command_messages(msg: u32, wparam: usize) -> bool {
+        const WM_COMMAND: u32 = 0x0111;
+        const THBN_CLICKED: usize = 0x1800;
+        if msg == taskbar_created_message() && msg != 0 {
+            THUMBS_ADDED.store(false, Ordering::Relaxed);
+            return false; // others may want it too
+        }
+        let cmd = if msg == command_message() && msg != 0 {
+            show();
+            Some(wparam as u32)
+        } else if msg == WM_COMMAND && (wparam >> 16) & 0xffff == THBN_CLICKED {
+            Some((wparam & 0xffff) as u32)
+        } else {
+            None
+        };
+        match cmd {
+            Some(c) => {
+                if let Some(f) = ON_COMMAND.get() {
+                    f(c);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A small white glyph icon for a preview button: pause bars or a play triangle.
+    fn glyph_icon(play: bool) -> isize {
+        #[repr(C)]
+        struct IconInfo {
+            f_icon: i32,
+            x: u32,
+            y: u32,
+            mask: isize,
+            color: isize,
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const u8) -> isize;
+            fn DeleteObject(o: isize) -> i32;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateIconIndirect(info: *const IconInfo) -> isize;
+            fn GetSystemMetrics(i: i32) -> i32;
+        }
+        let n = unsafe { GetSystemMetrics(49) }.clamp(16, 64) as usize; // SM_CXSMICON
+        let mut px = vec![0u8; n * n * 4];
+        // 4x4 supersampling for smooth edges.
+        let inside = |x: f32, y: f32| -> bool {
+            if play {
+                // Triangle pointing right, in the middle 60%.
+                let (x0, x1, ym) = (0.28, 0.78, 0.5);
+                x >= x0 && x <= x1 && (y - ym).abs() <= 0.3 * (x1 - x) / (x1 - x0)
+            } else {
+                (0.22..=0.42).contains(&x) && (0.2..=0.8).contains(&y) || (0.58..=0.78).contains(&x) && (0.2..=0.8).contains(&y)
+            }
+        };
+        for py in 0..n {
+            for pxl in 0..n {
+                let mut hits = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let x = (pxl as f32 + (sx as f32 + 0.5) / 4.0) / n as f32;
+                        let y = (py as f32 + (sy as f32 + 0.5) / 4.0) / n as f32;
+                        hits += inside(x, y) as u32;
+                    }
+                }
+                let a = (hits * 255 / 16) as u8;
+                let i = (py * n + pxl) * 4;
+                px[i..i + 4].copy_from_slice(&[255, 255, 255, a]);
+            }
+        }
+        unsafe {
+            let mask_bits = vec![0u8; n.div_ceil(16) * 2 * n];
+            let color = CreateBitmap(n as i32, n as i32, 1, 32, px.as_ptr());
+            let mask = CreateBitmap(n as i32, n as i32, 1, 1, mask_bits.as_ptr());
+            let icon = CreateIconIndirect(&IconInfo { f_icon: 1, x: 0, y: 0, mask, color });
+            DeleteObject(color);
+            DeleteObject(mask);
+            icon
+        }
+    }
+
+    thread_local! {
+        static THUMB_LAST: std::cell::Cell<(bool, bool, u64)> = const { std::cell::Cell::new((false, false, u64::MAX)) };
+        static THUMB_ICONS: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    /// Keeps the two preview buttons (Pause all, Resume all) on the taskbar thumbnail, enabled
+    /// when they'd do something. Call every frame on the UI thread; it only talks to Windows
+    /// when something changed. `tips_key` changes when the tooltips' language does.
+    pub fn set_thumb_buttons(can_pause: bool, can_resume: bool, tips: (&str, &str), tips_key: u64) {
+        #[repr(C)]
+        struct ThumbButton {
+            mask: u32,
+            id: u32,
+            bitmap: u32,
+            icon: isize,
+            tip: [u16; 260],
+            flags: u32,
+        }
+        const THB_ICON: u32 = 0x2;
+        const THB_TOOLTIP: u32 = 0x4;
+        const THB_FLAGS: u32 = 0x8;
+        const THBF_DISABLED: u32 = 0x1;
+        let (Some(h), Some(tb)) = (main(), taskbar_list()) else { return };
+        if IN_TRAY.load(Ordering::Relaxed) {
+            return;
+        }
+        let added = THUMBS_ADDED.load(Ordering::Relaxed);
+        let state = (can_pause, can_resume, tips_key);
+        if added && THUMB_LAST.with(|l| l.get()) == state {
+            return;
+        }
+        let (pause_icon, play_icon) = THUMB_ICONS.with(|c| {
+            if c.get().0 == 0 {
+                c.set((glyph_icon(false), glyph_icon(true)));
+            }
+            c.get()
+        });
+        let make = |id: u32, icon: isize, tip: &str, on: bool| {
+            let mut b = ThumbButton { mask: THB_ICON | THB_TOOLTIP | THB_FLAGS, id, bitmap: 0, icon, tip: [0; 260], flags: if on { 0 } else { THBF_DISABLED } };
+            for (k, c) in tip.encode_utf16().take(259).enumerate() {
+                b.tip[k] = c;
+            }
+            b
+        };
+        let buttons = [
+            make(command::PAUSE_ALL, pause_icon, tips.0, can_pause),
+            make(command::RESUME_ALL, play_icon, tips.1, can_resume),
+        ];
+        unsafe {
+            // ITaskbarList3: ThumbBarAddButtons = 15, ThumbBarUpdateButtons = 16.
+            let index = if added { 16 } else { 15 };
+            let hr = vcall::<unsafe extern "system" fn(isize, isize, u32, *const ThumbButton) -> i32>(tb, index)(tb, h, 2, buttons.as_ptr());
+            let ok = hr >= 0;
+            if !added {
+                crate::perf::note(&format!("taskbar: preview buttons {}", if ok { "added".to_string() } else { format!("not added ({hr:#x})") }));
+            }
+            if ok {
+                THUMBS_ADDED.store(true, Ordering::Relaxed);
+                THUMB_LAST.with(|l| l.set(state));
+            }
+        }
+    }
+
+    /// The jump list: tasks on ByteRush's taskbar and Start menu right-click menu, each
+    /// launching ByteRush with an argument (`tasks`: title, argument).
+    pub fn set_jump_list(tasks: &[(String, &str)]) {
+        let _ = jump_list_for(crate::notify::APP_ID, tasks);
+    }
+
+    /// `set_jump_list` for an app ID; an empty `tasks` removes the list. Err: the step that
+    /// failed and its HRESULT.
+    pub fn jump_list_for(app_id: &str, tasks: &[(String, &str)]) -> Result<(), (&'static str, i32)> {
+        const CLSID_DESTINATION_LIST: Guid = Guid(0x77F1_0CF0, 0x3DB5, 0x4966, [0xB5, 0x20, 0xB7, 0xC5, 0x4F, 0xD3, 0x5E, 0xD6]);
+        const IID_ICUSTOM_DESTINATION_LIST: Guid = Guid(0x6332_DEBF, 0x87B5, 0x4670, [0x90, 0xC0, 0x5E, 0x57, 0xB4, 0x08, 0xA4, 0x9E]);
+        const CLSID_ENUMERABLE_OBJECT_COLLECTION: Guid = Guid(0x2D34_68C1, 0x36A7, 0x43B6, [0xAC, 0x24, 0xD3, 0xF0, 0x2F, 0xD9, 0x60, 0x7A]);
+        const IID_IOBJECT_COLLECTION: Guid = Guid(0x5632_B1A4, 0xE38A, 0x400A, [0x92, 0x8A, 0xD4, 0xCD, 0x63, 0x23, 0x02, 0x95]);
+        const IID_IOBJECT_ARRAY: Guid = Guid(0x92CA_9DCD, 0x5622, 0x4BBA, [0xA8, 0x05, 0x5E, 0x9F, 0x54, 0x1B, 0xD8, 0xC9]);
+        const CLSID_SHELL_LINK: Guid = Guid(0x0002_1401, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+        const IID_ISHELL_LINK_W: Guid = Guid(0x0002_14F9, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+        const IID_IPROPERTY_STORE: Guid = Guid(0x886D_8EEB, 0x8CF2, 0x4446, [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99]);
+        #[repr(C)]
+        struct PropertyKey {
+            fmtid: Guid,
+            pid: u32,
+        }
+        const PKEY_TITLE: PropertyKey = PropertyKey { fmtid: Guid(0xF29F_85E0, 0x4FF9, 0x1068, [0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9]), pid: 2 };
+        #[repr(C)]
+        struct PropVariant {
+            vt: u16,
+            r1: u16,
+            r2: u16,
+            r3: u16,
+            ptr: *const u16,
+            pad: usize,
+        }
+        const CLSCTX_INPROC_SERVER: u32 = 1;
+        type Release = unsafe extern "system" fn(isize) -> u32;
+        type Qi = unsafe extern "system" fn(isize, *const Guid, *mut isize) -> i32;
+        let create = |clsid: &Guid, iid: &Guid| -> Option<isize> {
+            let mut obj: *mut core::ffi::c_void = std::ptr::null_mut();
+            let ok = unsafe { CoCreateInstance(clsid, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, iid, &mut obj) } >= 0;
+            (ok && !obj.is_null()).then_some(obj as isize)
+        };
+        let Ok(exe) = std::env::current_exe() else { return Err(("exe path", 0)) };
+        let exe_w = wide(&exe.to_string_lossy());
+        let app_id = wide(app_id);
+        unsafe {
+            let Some(list) = create(&CLSID_DESTINATION_LIST, &IID_ICUSTOM_DESTINATION_LIST) else { return Err(("create list", 0)) };
+            // ICustomDestinationList: SetAppID = 3, BeginList = 4, AddUserTasks = 7, CommitList = 8,
+            // DeleteList = 10.
+            vcall::<unsafe extern "system" fn(isize, *const u16) -> i32>(list, 3)(list, app_id.as_ptr());
+            if tasks.is_empty() {
+                let hr = vcall::<unsafe extern "system" fn(isize, *const u16) -> i32>(list, 10)(list, app_id.as_ptr());
+                vcall::<Release>(list, 2)(list);
+                return if hr >= 0 { Ok(()) } else { Err(("delete", hr)) };
+            }
+            let Some(coll) = create(&CLSID_ENUMERABLE_OBJECT_COLLECTION, &IID_IOBJECT_COLLECTION) else {
+                vcall::<Release>(list, 2)(list);
+                return Err(("create collection", 0));
+            };
+            let mut result = Ok(());
+            let mut slots = 0u32;
+            let mut removed: isize = 0;
+            let hr = vcall::<unsafe extern "system" fn(isize, *mut u32, *const Guid, *mut isize) -> i32>(list, 4)(list, &mut slots, &IID_IOBJECT_ARRAY, &mut removed);
+            if hr < 0 {
+                result = Err(("begin", hr));
+            } else {
+                if removed != 0 {
+                    vcall::<Release>(removed, 2)(removed);
+                }
+                for (title, arg) in tasks {
+                    let Some(link) = create(&CLSID_SHELL_LINK, &IID_ISHELL_LINK_W) else { continue };
+                    let arg_w = wide(arg);
+                    // IShellLinkW: SetArguments = 11, SetIconLocation = 17, SetPath = 20.
+                    vcall::<unsafe extern "system" fn(isize, *const u16) -> i32>(link, 20)(link, exe_w.as_ptr());
+                    vcall::<unsafe extern "system" fn(isize, *const u16) -> i32>(link, 11)(link, arg_w.as_ptr());
+                    vcall::<unsafe extern "system" fn(isize, *const u16, i32) -> i32>(link, 17)(link, exe_w.as_ptr(), 0);
+                    let mut store: isize = 0;
+                    if vcall::<Qi>(link, 0)(link, &IID_IPROPERTY_STORE, &mut store) >= 0 && store != 0 {
+                        let title_w = wide(title);
+                        let pv = PropVariant { vt: 31, r1: 0, r2: 0, r3: 0, ptr: title_w.as_ptr(), pad: 0 }; // VT_LPWSTR
+                        // IPropertyStore: SetValue = 6, Commit = 7.
+                        vcall::<unsafe extern "system" fn(isize, *const PropertyKey, *const PropVariant) -> i32>(store, 6)(store, &PKEY_TITLE, &pv);
+                        vcall::<unsafe extern "system" fn(isize) -> i32>(store, 7)(store);
+                        vcall::<Release>(store, 2)(store);
+                    }
+                    // IObjectCollection::AddObject = 5.
+                    vcall::<unsafe extern "system" fn(isize, isize) -> i32>(coll, 5)(coll, link);
+                    vcall::<Release>(link, 2)(link);
+                }
+                let mut array: isize = 0;
+                let hr = vcall::<Qi>(coll, 0)(coll, &IID_IOBJECT_ARRAY, &mut array);
+                if hr >= 0 && array != 0 {
+                    let hr = vcall::<unsafe extern "system" fn(isize, isize) -> i32>(list, 7)(list, array);
+                    vcall::<Release>(array, 2)(array);
+                    if hr < 0 {
+                        result = Err(("add tasks", hr));
+                    }
+                } else {
+                    result = Err(("object array", hr));
+                }
+                let hr = vcall::<unsafe extern "system" fn(isize) -> i32>(list, 8)(list);
+                if hr < 0 && result.is_ok() {
+                    result = Err(("commit", hr));
+                }
+            }
+            vcall::<Release>(coll, 2)(coll);
+            vcall::<Release>(list, 2)(list);
+            result
+        }
+    }
+
     static ON_CLIPBOARD: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
     /// Runs `f` (on the UI thread) whenever the clipboard changes.
@@ -374,6 +681,130 @@ mod imp {
     /// Drags files out of the window (to Explorer, chat apps, editors) with the shell's own data
     /// object, as if dragged from Explorer. All files must be in one folder. Blocks until the
     /// drop. Copy and link only: moving would take the file away from under ByteRush.
+    /// The icon Windows shows for a file (Explorer's large icon, RGBA, top row first). With
+    /// `by_type`, only the extension matters and the file needn't exist; otherwise the file's
+    /// own icon (programs, installers, .ico files). Call off the UI thread.
+    pub fn file_icon(path: &std::path::Path, by_type: bool) -> Option<(usize, usize, Vec<u8>)> {
+        #[repr(C)]
+        struct ShFileInfoW {
+            icon: isize,
+            index: i32,
+            attrs: u32,
+            display: [u16; 260],
+            type_name: [u16; 80],
+        }
+        #[repr(C)]
+        struct IconInfo {
+            f_icon: i32,
+            x: u32,
+            y: u32,
+            mask: isize,
+            color: isize,
+        }
+        #[repr(C)]
+        struct Bitmap {
+            ty: i32,
+            width: i32,
+            height: i32,
+            width_bytes: i32,
+            planes: u16,
+            bits_pixel: u16,
+            bits: *mut core::ffi::c_void,
+        }
+        #[repr(C)]
+        struct BitmapInfo {
+            size: u32,
+            width: i32,
+            height: i32,
+            planes: u16,
+            bit_count: u16,
+            compression: u32,
+            size_image: u32,
+            xppm: i32,
+            yppm: i32,
+            clr_used: u32,
+            clr_important: u32,
+            colors: [u32; 4],
+        }
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHGetFileInfoW(path: *const u16, attrs: u32, info: *mut ShFileInfoW, size: u32, flags: u32) -> usize;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetIconInfo(icon: isize, info: *mut IconInfo) -> i32;
+            fn DestroyIcon(icon: isize) -> i32;
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn GetObjectW(h: isize, size: i32, out: *mut core::ffi::c_void) -> i32;
+            fn GetDIBits(dc: isize, bmp: isize, start: u32, lines: u32, bits: *mut u8, info: *mut BitmapInfo, usage: u32) -> i32;
+            fn DeleteObject(o: isize) -> i32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(reserved: *mut core::ffi::c_void, flags: u32) -> i32;
+        }
+        const SHGFI_ICON: u32 = 0x100;
+        const SHGFI_USEFILEATTRIBUTES: u32 = 0x10;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        // The shell wants COM on the calling thread (a repeat call is harmless).
+        unsafe { CoInitializeEx(std::ptr::null_mut(), 0x2) };
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let flags = SHGFI_ICON | if by_type { SHGFI_USEFILEATTRIBUTES } else { 0 };
+        unsafe {
+            let mut info: ShFileInfoW = std::mem::zeroed();
+            if SHGetFileInfoW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL, &mut info, std::mem::size_of::<ShFileInfoW>() as u32, flags) == 0 || info.icon == 0 {
+                return None;
+            }
+            let mut ii: IconInfo = std::mem::zeroed();
+            if GetIconInfo(info.icon, &mut ii) == 0 {
+                DestroyIcon(info.icon);
+                return None;
+            }
+            let read = |bmp: isize| -> Option<(usize, usize, Vec<u8>)> {
+                let mut bm: Bitmap = std::mem::zeroed();
+                if bmp == 0 || GetObjectW(bmp, std::mem::size_of::<Bitmap>() as i32, &mut bm as *mut _ as *mut _) == 0 {
+                    return None;
+                }
+                let (w, h) = (bm.width.max(0) as usize, bm.height.max(0) as usize);
+                if w == 0 || h == 0 || w > 256 || h > 512 {
+                    return None;
+                }
+                let mut bi: BitmapInfo = std::mem::zeroed();
+                bi.size = 40;
+                bi.width = w as i32;
+                bi.height = -(h as i32); // top row first
+                bi.planes = 1;
+                bi.bit_count = 32;
+                let mut px = vec![0u8; w * h * 4];
+                let dc = GetDC(0);
+                let ok = GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr(), &mut bi, 0) != 0;
+                ReleaseDC(0, dc);
+                ok.then_some((w, h, px))
+            };
+            let color = read(ii.color);
+            let mask = read(ii.mask);
+            DeleteObject(ii.color);
+            DeleteObject(ii.mask);
+            DestroyIcon(info.icon);
+            let (w, h, mut px) = color?;
+            // BGRA to RGBA. Old icons without alpha take it from their mask (black = opaque).
+            let has_alpha = px.chunks_exact(4).any(|p| p[3] != 0);
+            for (i, p) in px.chunks_exact_mut(4).enumerate() {
+                p.swap(0, 2);
+                if !has_alpha {
+                    let opaque = mask.as_ref().is_none_or(|(mw, _, m)| *mw == w && m.get(i * 4).copied().unwrap_or(0) == 0);
+                    p[3] = if opaque { 255 } else { 0 };
+                }
+            }
+            Some((w, h, px))
+        }
+    }
+
     pub fn drag_files_out(paths: &[std::path::PathBuf]) -> bool {
         #[link(name = "shell32")]
         extern "system" {
@@ -563,6 +994,9 @@ mod imp {
         }
         if msg == show_message() && msg != 0 {
             show();
+            return 0;
+        }
+        if handle_command_messages(msg, wparam) {
             return 0;
         }
         if msg == quit_message() && msg != 0 {
@@ -860,6 +1294,25 @@ mod imp {
     }
     pub fn drag_files_out(_: &[std::path::PathBuf]) -> bool {
         false
+    }
+    pub mod command {
+        pub const NEW: u32 = 1;
+        pub const PASTE: u32 = 2;
+        pub const OPEN_FOLDER: u32 = 3;
+        pub const PAUSE_ALL: u32 = 4;
+        pub const RESUME_ALL: u32 = 5;
+    }
+    pub fn on_command(_: impl Fn(u32) + Send + Sync + 'static) {}
+    pub fn send_command(_: u32) -> bool {
+        false
+    }
+    pub fn set_thumb_buttons(_: bool, _: bool, _: (&str, &str), _: u64) {}
+    pub fn set_jump_list(_: &[(String, &str)]) {}
+    pub fn jump_list_for(_: &str, _: &[(String, &str)]) -> Result<(), (&'static str, i32)> {
+        Ok(())
+    }
+    pub fn file_icon(_: &std::path::Path, _: bool) -> Option<(usize, usize, Vec<u8>)> {
+        None
     }
     pub fn on_screen(_x: f32, _y: f32, _w: f32, _h: f32) -> bool {
         true

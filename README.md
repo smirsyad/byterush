@@ -64,32 +64,35 @@ cargo run --example gen_icons --features icons
 | Pause / resume | Progress is saved per part; resuming continues where each part stopped, even after restarting the app |
 | Retries | Exponential backoff per connection; a connection that keeps making progress resets its retry count |
 | Resume when the connection is back | Downloads that stopped because the network went away continue on their own once it returns (on by default) |
+| Retry failed downloads | A download stopped by a server error (5xx, rate limited) tries again after 2, 5 and 10 minutes, up to 3 times, even across a restart (on by default) |
 | Disk-full guard | When a drive gets down to its last 300 MB, downloads pause with a notification instead of failing halfway |
 | Metered connections and battery | Settings → General: keep going, slow down to 1 MB/s, or pause; paused downloads continue once you're back on unmetered Wi-Fi or plugged in. The status bar shows when this is in effect |
 | Servers without range support | Detected automatically; falls back to a single stream |
 | Browser sessions | Downloads sent from the extension use the page's cookies, referrer and user agent; if a server rejects the browser headers, the app retries with only the cookie |
 | **Control** | |
-| Speed limits | A global limit (click the speed in the status bar, or Settings → Network), a limit for set hours and days (for example while you work; Settings → Network), and a limit per download (right-click → Speed limit) |
+| Speed limits | A global limit (click the speed in the status bar, or Settings → Network), a limit for set hours and days (for example while you work; Settings → Network), a limit per queue, shared by its running downloads (Queues), and a limit per download (right-click → Speed limit) |
 | Queues and scheduler | Any number of queues, each with a "downloads at once" limit, start/stop times and weekdays |
 | When downloads finish | Tray menu: do nothing, sleep or shut down once everything is done |
 | Existing files | Keep both (the new one is renamed) or replace; set per download in the New download dialog, with a default in Settings → General |
-| Checksums | ByteRush finds the checksum a download's site publishes (server headers, `SHA256SUMS`-style files next to the download, GitHub's per-asset SHA-256, or the hash the download page shows next to the link, read by the browser extension) or takes one you paste, and checks the finished file against it. The list, the details panel and a notification show the result and where the checksum came from; a mismatch offers to download again or delete the file. Switchable in Settings → General |
+| Checksums | ByteRush finds the checksum a download's site publishes (server headers, `SHA256SUMS`-style files next to the download, GitHub's per-asset SHA-256, or the hash the download page shows next to the link, read by the browser extension) or takes one you paste, and checks the finished file against it. The list, the details panel and a notification show the result and where the checksum came from; a mismatch offers to download again or delete the file; right-click to check a file again or copy its checksum. Switchable in Settings → General |
 | Virus scan | Optional: Microsoft Defender scans each finished file and ByteRush warns you if it finds a threat. The scan runs on your PC |
+| Unpack zip files | Optional (Settings → General): a finished `.zip` is unpacked into a folder named after it; the zip is kept, a zip whose checksum doesn't match isn't unpacked, and nothing is written outside the new folder |
 | **Adding downloads** | |
 | File info probing | The New download dialog fetches name, size and resume support before you start, and warns about duplicates |
 | Batch add | Paste many links at once, drop links or link files on the window, or let ByteRush offer links you copy in other apps |
 | Command line and Send to | `ByteRush.exe --add <link>`, link lists and `.url` shortcuts, and Explorer's **Send to → ByteRush** (see [Using the app](#using-the-app)) |
 | Categories | Compressed, Documents, Music, Programs, Video, Images, Other; optionally saves each type into its own subfolder of the download folder, with folder names you can change (Settings → General) |
 | **Living with it** | |
+| The list | Sorted by date added, downloads are grouped under Today, Yesterday, Earlier this week and Older (click a heading to fold it). Finished files show Windows' own icon for them, search highlights the match, and selecting several rows brings up a bar with their total size and actions for all of them |
 | Usage page | Click the status line under the logo: how much you downloaded over the last 7 days, 30 days or 12 months. Counted on your PC only |
-| Details panel | **Info** (speed graph, sizes, connection map), **Connections** (each part's range, progress and state) and **Log** (what happened to the download this session: retries, throttling, checksum and scan results) |
+| Details panel | **Info** (speed graph, sizes, connection map), **Connections** (each part's range, progress and state) and **Log** (what happened to the download: retries, throttling, checksum and scan results; unfinished downloads keep their last 50 lines across restarts). Failure notifications and the right-click menu have **Show log** |
 | Status bar | Total speed and limit (click to change; a timed limit says until when), active, queued and finished counts (click to filter the list), time left, the next scheduled queue, free disk space (click to open the folder) and the browser integration state |
 | Export and import | Settings → General: your download list, queues and settings in one file, as a backup or to move to another PC |
 | Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI. `Ctrl +` / `Ctrl −` change the interface size |
 | Languages | English, Bahasa Indonesia, Español, Deutsch, Français, 简体中文, 日本語; follows the system language by default |
-| System tray | Closing the window asks once whether to minimize to the tray (downloads keep running, browser links still arrive) or quit; the choice is remembered and can be changed in Settings → General. The tray menu has pause/resume all, recent downloads and *When downloads finish*, and the taskbar button shows overall progress and how many downloads are running |
+| System tray | Closing the window asks once whether to minimize to the tray (downloads keep running, browser links still arrive) or quit; the choice is remembered and can be changed in Settings → General. The tray menu has pause/resume all, recent downloads and *When downloads finish*, and the taskbar button shows overall progress and how many downloads are running. Its preview has **Pause all** / **Resume all** buttons, and right-clicking it offers New download, Download the copied link and Open downloads folder |
 | Start with Windows | Optional (Settings → General): ByteRush opens when you sign in, by default straight into the tray (*Start minimized*). Uses the per-user Run entry, so it also appears in Task Manager's Startup apps, and switching it off there is respected |
-| Screen readers | The list, toolbar, sidebar, status bar, settings switches and notifications have names and states for Narrator and NVDA |
+| Screen readers | The list, toolbar, sidebar, status bar, details panel, dialogs and settings have names and states for Narrator and NVDA, and notifications are read aloud when they appear |
 | Portable mode | Put an empty file named `portable` next to `ByteRush.exe` and all data is kept in a `data` folder beside it (for USB sticks) |
 | Updates | Settings → About tells you when a newer release is on GitHub (at start and once a day, switchable). **Update now** downloads the installer, checks it, installs it and restarts ByteRush; **Changelog** shows the release notes |
 | Compact title bar | Optional: the OS title bar is replaced by the app’s own bar with minimize/maximize/close, drag to move, double-click to maximize and resize edges |
@@ -105,7 +108,7 @@ What it does:
 - **Captures downloads.** When you click a download link whose type is in the list (zip, exe, mp4, pdf…) or that is larger than 25 MB, the browser download is cancelled and the link opens in ByteRush's *New download* dialog, together with the page's cookies. If the app isn't running, the browser keeps the download.
 - **Context menu.** *Download link with ByteRush*, *Download media with ByteRush* (images, video, audio) and *Download all links on this page…*
 - **Popup.** Shows the connection status, a capture on/off switch, a box to send a link, and a button to send every downloadable link on the current page.
-- **Checksums from the page.** When it sends one link, it looks on that page for a checksum shown next to the link or on a line naming the file, and passes just that hash along, so ByteRush can check the finished file. If the page lists several hashes and it can't tell which is this file's, it sends none.
+- **Checksums from the page.** When it sends a link, or all links on a page, it looks on that page for the checksum shown next to each link or on a line naming its file, and passes just those hashes along, so ByteRush can check the finished files. If it can't tell which hash belongs to a file (several next to it, or one shared by two links), that file gets none.
 - **Options page.** App port, file types, size threshold, excluded sites and cookie sharing.
 
 ### Install (unpacked)
@@ -147,7 +150,7 @@ ender-store-assets.ps1`.
 
 - Links and cookies are sent only to the app on your own computer (`127.0.0.1`).
 - Cookies are sent only for single-link sends, only to that link's site, and can be turned off in the options.
-- From the page itself, only a checksum for the link being sent is passed on, never the page's text.
+- From the page itself, only the checksums for the links being sent are passed on, never the page's text.
 - The app removes a download's cookie from its saved state once the download finishes.
 - Nothing downloads without your confirmation in the app.
 
@@ -263,7 +266,8 @@ src/
   dropzone.rs      links from dropped files, .url shortcuts and text
   notify.rs        Windows notifications
   autostart.rs     Start with Windows (per-user Run entry)
-  win32.rs         Windows calls: tray window, taskbar progress, disk space, metered/battery state
+  win32.rs         Windows calls: tray window, taskbar progress and buttons, jump list, file icons,
+                   disk space, metered/battery state
   i18n.rs          languages and translation lookup
   perf.rs          BYTERUSH_PERF timing log
   util.rs          formatting, file names, positional writes

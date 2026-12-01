@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -35,9 +35,11 @@ const MIN_PART: u64 = 256 * 1024;
 
 pub enum Event {
     Completed { id: u64, name: String, path: std::path::PathBuf },
-    Failed { name: String, error: String },
+    /// `retry_minutes`: it will be tried again then (Settings → Retry failed downloads).
+    Failed { id: u64, name: String, error: String, retry_minutes: Option<u32> },
     /// `checksum`: one the download page shows for a single link (browser extension).
-    AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers, checksum: Option<String> },
+    /// `checksums`: several links' own ones from the page ("Download all links").
+    AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers, checksum: Option<String>, checksums: Vec<(String, String)> },
     QueueFinished(String),
     SchedulerStarted(String),
     SchedulerStopped(String),
@@ -50,6 +52,9 @@ pub enum Event {
     DiskFull { free: u64 },
     /// Microsoft Defender scanned a finished download.
     Scanned { name: String, result: ScanResult },
+    /// A finished .zip was unpacked (Settings → Unpack zip files).
+    Extracted { id: u64, name: String, folder: std::path::PathBuf, files: usize },
+    ExtractFailed { name: String, error: String },
     /// The network is back: downloads that had stopped because of it continue.
     NetworkResumed { names: Vec<String> },
     /// Metered connection / battery: downloads slowed down, paused, or back to normal.
@@ -64,7 +69,7 @@ pub struct Restriction {
     pub metered: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanResult {
     Clean,
     Threat,
@@ -72,9 +77,10 @@ pub enum ScanResult {
     Unavailable,
 }
 
-/// One line of a download's log (details panel → Log), kept for this session. Stored as data
-/// and worded when shown, so it follows the interface language.
-#[derive(Clone, Debug, PartialEq)]
+/// One line of a download's log (details panel → Log). Stored as data and worded when shown,
+/// so it follows the interface language. Unfinished downloads keep their last `LOG_KEEP`
+/// lines across restarts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LogEntry {
     Added,
     Started,
@@ -92,10 +98,23 @@ pub enum LogEntry {
     ChecksumFound { hash: String, source: ChecksumSource },
     ChecksumChecked(bool),
     Scanned(ScanResult),
+    /// Failed on a server error; tries again in `minutes` (attempt `attempt` of `max`).
+    RetryLater { attempt: u32, max: u32, minutes: u32 },
+    /// ByteRush closed and opened again (the lines before are from earlier).
+    Reopened,
+    /// Unpacked (a .zip) into `folder`.
+    Extracted { files: usize, folder: String },
+    ExtractFailed(String),
+    /// Not unpacked: its checksum doesn't match.
+    ExtractSkipped,
 }
 
 /// Log lines kept per download.
 const LOG_MAX: usize = 200;
+/// Log lines saved per unfinished download.
+const LOG_KEEP: usize = 50;
+/// Minutes before each automatic retry (the last one repeats).
+const RETRY_MINUTES: [u32; 4] = [2, 5, 10, 20];
 
 /// What an import added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -292,8 +311,12 @@ pub struct Item {
     running: AtomicBool,
     /// Bumped whenever the record changes in a way the UI should pick up.
     version: AtomicU64,
-    /// What happened to it this session (unix time, entry), oldest first.
+    /// What happened to it (unix time, entry), oldest first.
     log: Mutex<std::collections::VecDeque<(i64, LogEntry)>>,
+    /// Automatic retries used since it last ran by the user's hand.
+    retries: AtomicU32,
+    /// When the next automatic retry starts (unix seconds, 0 = none).
+    retry_at: AtomicI64,
 }
 
 impl Item {
@@ -311,7 +334,20 @@ impl Item {
             running: AtomicBool::new(false),
             version: AtomicU64::new(0),
             log: Mutex::new(std::collections::VecDeque::new()),
+            retries: AtomicU32::new(0),
+            retry_at: AtomicI64::new(0),
         })
+    }
+
+    /// When an automatic retry is due (unix seconds).
+    pub fn retry_at(&self) -> Option<i64> {
+        Some(self.retry_at.load(Relaxed)).filter(|t| *t > 0)
+    }
+
+    /// Forget automatic retries (the user started, paused or restarted it).
+    fn clear_retry(&self) {
+        self.retries.store(0, Relaxed);
+        self.retry_at.store(0, Relaxed);
     }
 
     fn log(&self, e: LogEntry) {
@@ -359,6 +395,9 @@ struct Persist {
     settings: Settings,
     /// Bytes downloaded per local day ("YYYY-MM-DD"), for the usage line under the logo.
     usage: std::collections::BTreeMap<String, u64>,
+    /// The last lines of each unfinished download's log (id → lines).
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    logs: std::collections::HashMap<u64, Vec<(i64, LogEntry)>>,
 }
 
 pub struct Inner {
@@ -373,6 +412,8 @@ pub struct Inner {
     queues: RwLock<Vec<Queue>>,
     settings: RwLock<Settings>,
     global: Limiter,
+    /// One per queue, shared by its running downloads (rate 0 = no limit).
+    queue_limits: RwLock<std::collections::HashMap<u64, Arc<Limiter>>>,
     events: Mutex<Vec<Event>>,
     next_id: AtomicU64,
     dirty: AtomicBool,
@@ -470,6 +511,7 @@ impl Engine {
         }
 
         let usage = persist.usage;
+        let mut logs = persist.logs;
         let mut queues = persist.queues;
         if !queues.iter().any(|q| q.id == MAIN_QUEUE) {
             queues.insert(0, Queue::new(MAIN_QUEUE, "Main queue"));
@@ -489,8 +531,26 @@ impl Engine {
                     r.segments.clear();
                 }
                 next_id = next_id.max(r.id + 1);
-                Item::new(r)
+                let item = Item::new(r);
+                if let Some(mut lines) = logs.remove(&item.id).filter(|l| !l.is_empty()) {
+                    // A retry that was planned before ByteRush closed still happens (at the
+                    // planned time, or shortly after opening if that has passed).
+                    if let (Some((at, LogEntry::RetryLater { attempt, minutes, .. })), true) =
+                        (lines.last(), matches!(item.rec.lock().status, Status::Failed(_)))
+                    {
+                        let due = (at + *minutes as i64 * 60).max(util::now_unix() + 30);
+                        item.retry_at.store(due, Relaxed);
+                        item.retries.store(*attempt, Relaxed);
+                    }
+                    lines.push((util::now_unix(), LogEntry::Reopened));
+                    *item.log.lock() = lines.into();
+                }
+                item
             })
+            .collect();
+        let queue_limits = queues
+            .iter()
+            .map(|q| (q.id, Arc::new(Limiter::new(q.speed_limit_kbps.saturating_mul(1024)))))
             .collect();
 
         let client = reqwest::Client::builder()
@@ -524,6 +584,7 @@ impl Engine {
             net_probe: AtomicBool::new(false),
             settings: RwLock::new(settings),
             global,
+            queue_limits: RwLock::new(queue_limits),
             events: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(next_id),
             dirty: AtomicBool::new(false),
@@ -628,6 +689,7 @@ impl Engine {
             queues: inner.queues.read().clone(),
             settings: inner.settings.read().clone(),
             usage: inner.usage.lock().clone(),
+            logs: Default::default(),
         };
         std::fs::write(path, serde_json::to_vec_pretty(&persist)?).with_context(|| format!("cannot write {}", path.display()))
     }
@@ -702,6 +764,21 @@ impl Engine {
     /// What a metered connection or battery power currently does to downloads.
     pub fn restriction(&self) -> Restriction {
         *self.0.restriction.lock()
+    }
+
+    /// Hashes a finished download again and compares it with its expected checksum (for example
+    /// after the file was copied or moved back). False if there's nothing to check against.
+    pub fn verify_again(&self, id: u64) -> bool {
+        let Some(item) = self.0.find(id) else { return false };
+        {
+            let mut r = item.rec.lock();
+            if r.status != Status::Completed || r.checksum.is_none() || r.checksum_checking {
+                return false;
+            }
+            r.checksum_ok = None;
+        }
+        verify_checksum(&self.0, &item);
+        true
     }
 
     /// Sets a speed limit for these downloads (KB/s, 0 for none). Applies at once.
@@ -1039,8 +1116,12 @@ impl Engine {
             checksum_checking: false,
         };
         let lookup = rec.checksum_lookup.then(|| (rec.url.clone(), rec.file_name.clone()));
+        let found = rec.checksum.clone().zip(rec.checksum_source.clone());
         let item = Item::new(rec);
         item.log(LogEntry::Added);
+        if let Some((hash, source)) = found {
+            item.log(LogEntry::ChecksumFound { hash, source });
+        }
         inner.items.write().push(item.clone());
         if let Some((url, name)) = lookup {
             // Published checksum files and GitHub's asset hash; the server's headers are read
@@ -1066,6 +1147,7 @@ impl Engine {
         if let Some(i) = self.0.find(id) {
             i.net_failed.store(false, Relaxed);
             i.policy_paused.store(false, Relaxed);
+            i.clear_retry();
         }
         self.0.start(id);
     }
@@ -1073,6 +1155,7 @@ impl Engine {
         if let Some(i) = self.0.find(id) {
             i.net_failed.store(false, Relaxed);
             i.policy_paused.store(false, Relaxed);
+            i.clear_retry();
         }
         self.0.pause(id);
     }
@@ -1081,6 +1164,7 @@ impl Engine {
         if item.is_running() {
             return;
         }
+        item.clear_retry();
         {
             let mut r = item.rec.lock();
             r.segments.clear();
@@ -1183,6 +1267,7 @@ impl Engine {
     pub fn add_queue(&self, name: &str) -> u64 {
         let id = self.0.next_id.fetch_add(1, Relaxed);
         self.0.queues.write().push(Queue::new(id, name));
+        self.0.sync_queue_limits();
         self.0.mark_dirty();
         id
     }
@@ -1192,7 +1277,9 @@ impl Engine {
             e.name = q.name.clone();
             e.max_concurrent = q.max_concurrent.max(1);
             e.schedule = q.schedule.clone();
+            e.speed_limit_kbps = q.speed_limit_kbps;
         }
+        self.0.sync_queue_limits();
         self.0.mark_dirty();
     }
 
@@ -1208,6 +1295,7 @@ impl Engine {
                 r.queue_id = Some(MAIN_QUEUE);
             }
         }
+        self.0.sync_queue_limits();
         self.0.mark_dirty();
     }
 
@@ -1389,6 +1477,47 @@ impl Inner {
         self.push_event(Event::Restriction(now));
     }
 
+    /// Keeps one limiter per queue, at the queue's rate. Running downloads hold on to theirs,
+    /// so a change applies to them straight away.
+    fn sync_queue_limits(&self) {
+        let queues = self.queues.read();
+        let mut limits = self.queue_limits.write();
+        limits.retain(|id, _| queues.iter().any(|q| q.id == *id));
+        for q in queues.iter() {
+            let rate = q.speed_limit_kbps.saturating_mul(1024);
+            limits.entry(q.id).or_insert_with(|| Arc::new(Limiter::new(rate))).set_rate(rate);
+        }
+    }
+
+    /// The limiter of the queue a download belongs to.
+    fn queue_limiter(&self, item: &Item) -> Option<Arc<Limiter>> {
+        let qid = item.rec.lock().queue_id?;
+        self.queue_limits.read().get(&qid).cloned()
+    }
+
+    /// Starts downloads whose automatic retry is due (checked every 2 s).
+    fn tick_retry(self: &Arc<Self>) {
+        if self.restriction.lock().action == PowerAction::Pause {
+            return;
+        }
+        let now = util::now_unix();
+        let due: Vec<u64> = self
+            .items
+            .read()
+            .iter()
+            .filter(|i| i.retry_at().is_some_and(|t| t <= now) && !i.is_running())
+            .map(|i| i.id)
+            .collect();
+        for id in due {
+            if let Some(item) = self.find(id) {
+                item.retry_at.store(0, Relaxed);
+                if matches!(item.rec.lock().status, Status::Failed(_)) {
+                    self.start(id);
+                }
+            }
+        }
+    }
+
     /// Pauses running downloads whose drive is almost full (checked every 2 s).
     fn tick_disk(&self) {
         let running: Vec<Arc<Item>> = self.items.read().iter().filter(|i| i.is_running()).cloned().collect();
@@ -1492,6 +1621,19 @@ fn is_network_error(e: &anyhow::Error) -> bool {
     });
     let text = format!("{e:#}");
     net || ["connection failed", "connection lost", "connection closed early", "timed out"].iter().any(|t| text.contains(t))
+}
+
+/// Whether a download failed because of the server (5xx, 408, 429, rate limited): worth trying
+/// again later, unlike a missing file (404) or a refused login (403).
+fn is_server_error(e: &anyhow::Error) -> bool {
+    if e.chain().any(|c| c.downcast_ref::<Throttled>().is_some()) {
+        return true;
+    }
+    let text = format!("{e:#}");
+    text.contains("rate limited")
+        || text.contains("server responded 408")
+        || text.contains("server responded 429")
+        || text.contains("server responded 5")
 }
 
 /// Whether a download failed because its drive is full.
@@ -1803,6 +1945,16 @@ impl Inner {
             queues: self.queues.read().clone(),
             settings: self.settings.read().clone(),
             usage: self.usage.lock().clone(),
+            logs: self
+                .items
+                .read()
+                .iter()
+                .filter(|i| i.rec.lock().status != Status::Completed)
+                .filter_map(|i| {
+                    let log = i.log.lock();
+                    (!log.is_empty()).then(|| (i.id, log.iter().skip(log.len().saturating_sub(LOG_KEEP)).cloned().collect()))
+                })
+                .collect(),
         };
         if let Some(dir) = self.data_file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -1870,6 +2022,9 @@ async fn tick_loop(inner: Arc<Inner>) {
         }
         if n % 4 == 0 {
             inner.tick_disk();
+        }
+        if n % 4 == 2 {
+            inner.tick_retry();
         }
         if n % 10 == 5 {
             inner.tick_reconnect();
@@ -2015,6 +2170,83 @@ fn verify_checksum(inner: &Arc<Inner>, item: &Arc<Item>) {
     });
 }
 
+/// Waits for the checksum check to finish, then unpacks the zip next to it.
+fn extract_after_check(inner: &Arc<Inner>, item: &Arc<Item>, name: String, path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while item.rec.lock().checksum_checking && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if item.rec.lock().checksum_ok == Some(false) {
+        item.log(LogEntry::ExtractSkipped);
+        return;
+    }
+    match extract_zip(path) {
+        Ok((folder, files)) => {
+            item.log(LogEntry::Extracted { files, folder: folder.display().to_string() });
+            inner.push_event(Event::Extracted { id: item.id, name, folder, files });
+        }
+        Err(e) => {
+            let error = short_error(&e);
+            item.log(LogEntry::ExtractFailed(error.clone()));
+            inner.push_event(Event::ExtractFailed { name, error });
+        }
+    }
+}
+
+/// Unpacks `zip` into a new folder beside it, named after it ("photos.zip" → "photos", or
+/// "photos (2)" if that exists). Entries that would land outside the folder are skipped.
+/// Returns the folder and how many files it wrote. On failure the half-made folder goes.
+pub(crate) fn extract_zip(zip: &std::path::Path) -> Result<(PathBuf, usize)> {
+    const MAX_ENTRIES: usize = 200_000;
+    let file = std::fs::File::open(zip).with_context(|| format!("cannot open {}", zip.display()))?;
+    let mut archive = ::zip::ZipArchive::new(std::io::BufReader::new(file)).context("not a readable zip file")?;
+    if archive.len() > MAX_ENTRIES {
+        bail!("the zip holds too many files ({})", archive.len());
+    }
+    let parent = zip.parent().map(PathBuf::from).unwrap_or_default();
+    let stem = zip.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "unpacked".into());
+    let stem = util::sanitize_filename(&stem);
+    // Room for it, with the same reserve downloads keep.
+    let need: u64 = (0..archive.len()).filter_map(|i| archive.by_index_raw(i).ok().map(|f| f.size())).sum();
+    if let Some(free) = crate::win32::disk_free(&parent) {
+        if need.saturating_add(DISK_RESERVE) > free {
+            bail!("not enough disk space to unpack ({} needed)", util::format_size(need));
+        }
+    }
+    let folder = (1..1000)
+        .map(|n| if n == 1 { parent.join(&stem) } else { parent.join(format!("{stem} ({n})")) })
+        .find(|p| !p.exists())
+        .ok_or_else(|| anyhow!("no free folder name for {stem}"))?;
+    std::fs::create_dir_all(&folder).with_context(|| format!("cannot create {}", folder.display()))?;
+    let result = (|| -> Result<usize> {
+        let mut files = 0;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).context("damaged zip entry")?;
+            // Never outside the folder ("../", absolute paths, drive letters).
+            let Some(rel) = entry.enclosed_name() else { continue };
+            let out = folder.join(&rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out)?;
+                continue;
+            }
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut w = std::fs::File::create(&out).with_context(|| format!("cannot create {}", out.display()))?;
+            std::io::copy(&mut entry, &mut w).with_context(|| format!("cannot unpack {}", rel.display()))?;
+            files += 1;
+        }
+        Ok(files)
+    })();
+    match result {
+        Ok(files) => Ok((folder, files)),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            Err(e)
+        }
+    }
+}
+
 fn build_segments(size: Option<u64>, resumable: bool, conns: u64) -> Vec<Segment> {
     match size {
         Some(sz) if resumable && sz > 0 => {
@@ -2091,8 +2323,26 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
             Err(e) => {
                 let msg = short_error(&e);
                 rec.status = Status::Failed(msg.clone());
-                item.net_failed.store(is_network_error(&e), Relaxed);
-                Some(Event::Failed { name, error: msg })
+                let net = is_network_error(&e);
+                item.net_failed.store(net, Relaxed);
+                // Server trouble (or a lost network with auto-resume off): try again later.
+                let (retry, max, resume) = {
+                    let s = inner.settings.read();
+                    (s.retry_failed, s.retry_max, s.auto_resume)
+                };
+                let retry_minutes = (retry && (is_server_error(&e) || (net && !resume)))
+                    .then(|| item.retries.fetch_add(1, Relaxed) + 1)
+                    .filter(|attempt| *attempt <= max)
+                    .map(|attempt| {
+                        let minutes = RETRY_MINUTES[(attempt as usize - 1).min(RETRY_MINUTES.len() - 1)];
+                        item.retry_at.store(util::now_unix() + minutes as i64 * 60, Relaxed);
+                        (attempt, minutes)
+                    });
+                if let Some((attempt, minutes)) = retry_minutes {
+                    item.log(LogEntry::Failed(msg.clone()));
+                    item.log(LogEntry::RetryLater { attempt, max, minutes });
+                }
+                Some(Event::Failed { id: item.id, name, error: msg, retry_minutes: retry_minutes.map(|r| r.1) })
             }
         }
     };
@@ -2101,13 +2351,18 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
         *task = None;
         item.running.store(false, Relaxed);
     }
-    item.log(match &event {
-        Some(Event::Completed { .. }) => LogEntry::Finished,
-        Some(Event::DiskFull { .. }) => LogEntry::DiskFull,
-        Some(Event::Failed { .. }) if item.net_failed.load(Relaxed) => LogEntry::NetworkLost,
-        Some(Event::Failed { error, .. }) => LogEntry::Failed(error.clone()),
-        _ => LogEntry::Paused,
-    });
+    match &event {
+        Some(Event::Completed { .. }) => {
+            item.clear_retry();
+            item.log(LogEntry::Finished);
+        }
+        Some(Event::DiskFull { .. }) => item.log(LogEntry::DiskFull),
+        // Already logged with its retry.
+        Some(Event::Failed { retry_minutes: Some(_), .. }) => {}
+        Some(Event::Failed { .. }) if item.net_failed.load(Relaxed) => item.log(LogEntry::NetworkLost),
+        Some(Event::Failed { error, .. }) => item.log(LogEntry::Failed(error.clone())),
+        _ => item.log(LogEntry::Paused),
+    }
     // Count what arrived since the last stats tick (the usage line would miss it otherwise).
     let rest = {
         let mut st = item.stats.lock();
@@ -2133,6 +2388,13 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
     // An expected checksum: hash the file off the async threads and report the result.
     if matches!(&event, Some(Event::Completed { .. })) {
         verify_checksum(&inner, &item);
+    }
+    // Unpack a finished .zip (optional), once its checksum (if any) has been checked.
+    if let Some(Event::Completed { name, path, .. }) = &event {
+        if inner.settings.read().auto_extract && name.to_lowercase().ends_with(".zip") {
+            let (inner, item, name, path) = (inner.clone(), item.clone(), name.clone(), path.clone());
+            std::thread::spawn(move || extract_after_check(&inner, &item, name, &path));
+        }
     }
     match event {
         Some(e) => inner.push_event(e),
@@ -2192,9 +2454,10 @@ async fn download(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToke
         let mut r = item.rec.lock();
         if r.checksum_lookup && r.checksum.is_none() {
             if let Some(h) = info.checksum.clone() {
-                r.checksum = Some(h);
+                r.checksum = Some(h.clone());
                 r.checksum_source = Some(ChecksumSource::Server);
                 r.checksum_lookup = false;
+                item.log(LogEntry::ChecksumFound { hash: h, source: ChecksumSource::Server });
             }
         }
         r.headers = working_headers;
@@ -2443,6 +2706,7 @@ async fn fetch_segment(
         .write(true)
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
+    let queue_limit = inner.queue_limiter(item);
     let mut stream = resp.bytes_stream();
     // Received bytes are collected and written in bigger pieces (every 256 KB or 150 ms):
     // far fewer disk writes and lock round-trips than one per network chunk. Whatever is
@@ -2472,6 +2736,9 @@ async fn fetch_segment(
             continue;
         }
         item.limiter.acquire(chunk.len()).await;
+        if let Some(q) = &queue_limit {
+            q.acquire(chunk.len()).await;
+        }
         inner.global.acquire(chunk.len()).await;
         buf.extend_from_slice(&chunk);
         if (buf.len() >= WRITE_BUF || last_flush.elapsed() >= FLUSH_EVERY) && flush_part(item, idx, &file, &mut buf)? {

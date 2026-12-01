@@ -496,7 +496,7 @@
   "det.tab_info": "Información",
   "det.tab_parts": "Conexiones",
   "det.tab_log": "Registro",
-  "det.log_empty": "No ha pasado nada con esta descarga desde que se abrió ByteRush",
+  "det.log_empty": "Todavía no hay nada registrado para esta descarga",
   "det.parts_none": "Las partes aparecen aquí cuando empieza la descarga",
   "det.parts_done": "Terminada: todas las partes están listas",
   "det.col_part": "Parte",
@@ -523,5 +523,46 @@
   "log.ck_bad": "La suma no coincide",
   "log.scan_clean": "Análisis: sin amenazas",
   "log.scan_threat": "Análisis: amenaza encontrada",
-  "log.scan_na": "Análisis: Microsoft Defender no está disponible"
+  "log.scan_na": "Análisis: Microsoft Defender no está disponible",
+
+  "menu.log": "Ver registro",
+  "menu.check_again": "Comprobar archivo de nuevo",
+  "menu.copy_checksum": "Copiar suma de comprobación",
+  "toast.retry_in": "Se reintentará en {n} min",
+  "toast.file_missing": "El archivo ya no está",
+  "toast.checking": "Comprobando el archivo…",
+  "toast.checksum_copied": "Suma de comprobación copiada",
+  "log.retry_later": "Se reintentará en {n} min (intento {k} de {max})",
+  "log.reopened": "ByteRush se cerró y se volvió a abrir",
+
+  "set.retry": "Reintentar descargas fallidas",
+  "set.retry_sub": "Si un error del servidor detiene una descarga, reintentar tras 2, 5 y 10 minutos (hasta {n} veces)",
+  "q.limit": "Límite de velocidad",
+  "q.limit_tip": "Compartido por todas las descargas activas de esta cola",
+
+  "tb.clear_tip": "Quitar de la lista las {n} descargas terminadas. Los archivos se conservan.",
+
+  "sel.count": "{n} seleccionadas",
+  "sel.count_size": "{n} seleccionadas · {size}",
+
+  "det.part_a11y": "Parte {n}, de {from} a {to}, {pct} %, {state}",
+
+  "grp.today": "Hoy",
+  "grp.yesterday": "Ayer",
+  "grp.week": "Esta semana",
+  "grp.earlier": "Más antiguas",
+  "grp.a11y_open": "{name}, {n} descargas, visible",
+  "grp.a11y_folded": "{name}, {n} descargas, plegado",
+
+  "set.extract": "Descomprimir archivos zip",
+  "set.extract_sub": "Las descargas .zip terminadas se descomprimen en una carpeta con su nombre (el zip se conserva)",
+  "toast.extracted": "{name} descomprimido ({n} archivos)",
+  "toast.extract_failed": "No se pudo descomprimir {name}: {error}",
+  "log.extracted": "{n} archivos descomprimidos en {folder}",
+  "log.extract_failed": "No se pudo descomprimir: {error}",
+  "log.extract_skipped": "No se descomprimió: la suma de comprobación no coincide",
+
+  "jump.new": "Nueva descarga",
+  "jump.paste": "Descargar el enlace copiado",
+  "jump.folder": "Abrir carpeta de descargas"
 }

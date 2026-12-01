@@ -274,6 +274,8 @@ pub struct AddRequest {
     pub find_checksum: bool,
     /// Replace a file of the same name in the folder (else keep both, renaming the new one).
     pub overwrite: bool,
+    /// Several links: checksums the page showed for some of them (link → hash).
+    pub page_checksums: std::collections::HashMap<String, String>,
 }
 
 pub enum AddResult {
@@ -312,6 +314,8 @@ pub struct AddDialog {
     /// The user emptied the filled-in checksum: don't fill or look again.
     checksum_cleared: bool,
     overwrite: bool,
+    /// Several links from a page: the checksum it showed for each (link → hash).
+    page_checksums: std::collections::HashMap<String, String>,
 }
 
 /// How an expected checksum is described: "SHA-256 from SHA256SUMS", "MD5 you entered".
@@ -363,7 +367,13 @@ impl AddDialog {
             checksum_auto: None,
             checksum_cleared: false,
             overwrite: s.replace_existing,
+            page_checksums: std::collections::HashMap::new(),
         }
+    }
+
+    /// Checksums the page showed for several of its links ("Download all links").
+    pub fn set_page_checksums(&mut self, checksums: Vec<(String, String)>) {
+        self.page_checksums = checksums.into_iter().collect();
     }
 
     /// A checksum found before the dialog looked (the download page's, from the extension).
@@ -410,6 +420,7 @@ impl AddDialog {
             checksum_source,
             find_checksum,
             overwrite: self.overwrite,
+            page_checksums: self.page_checksums.iter().filter(|(u, _)| urls.contains(u)).map(|(u, h)| (u.clone(), h.clone())).collect(),
         })
     }
 
@@ -610,7 +621,20 @@ impl AddDialog {
     }
 
     fn info_card(&mut self, ui: &mut Ui, pal: &Palette, urls: &[String], probe: &ProbeState, now: f64) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        let (rect, card) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        let spoken = match (urls.len(), probe) {
+            (0, _) => tr("add.card_hint").to_string(),
+            (1, ProbeState::Done(u, Ok(info))) if *u == urls[0] => {
+                let name = info.file_name.clone().unwrap_or_else(|| "download".into());
+                let size = info.size.map(util::format_size).unwrap_or_else(|| tr("add.unknown_size").into());
+                let resume = tr(if info.resumable { "add.resumable" } else { "add.no_resume" });
+                format!("{name}, {size}, {resume}")
+            }
+            (1, ProbeState::Done(u, Err(e))) if *u == urls[0] => format!("{}: {e}", tr("add.cant_read")),
+            (1, _) => tr("add.fetching").to_string(),
+            (n, _) => trf("add.links_ready", &[("n", &n)]),
+        };
+        card.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
         let painter = ui.painter().clone();
         painter.rect_filled(rect, 10.0, pal.surface2);
         painter.rect_stroke(rect, 10.0, Stroke::new(1.0f32, pal.border), StrokeKind::Inside);
@@ -859,6 +883,11 @@ impl SettingsDialog {
         toggle_row(ui, pal, tr("set.clipboard"), tr("set.clipboard_sub"), &mut self.s.clipboard_watch);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.auto_resume"), tr("set.auto_resume_sub"), &mut self.s.auto_resume);
+        ui.add_space(6.0);
+        let sub = trf("set.retry_sub", &[("n", &self.s.retry_max)]);
+        toggle_row(ui, pal, tr("set.retry"), &sub, &mut self.s.retry_failed);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.extract"), tr("set.extract_sub"), &mut self.s.auto_extract);
         // Metered connection and battery: keep going, slow down, or pause.
         let actions = [PowerAction::Continue, PowerAction::SlowDown, PowerAction::Pause];
         let labels = [tr("power.continue"), tr("power.slow"), tr("power.pause")];
@@ -1116,6 +1145,7 @@ impl SettingsDialog {
 /// A clickable miniature of a theme: sidebar, list rows, an accent button and its name.
 fn theme_card(ui: &mut Ui, pal: &Palette, id: ThemeId, selected: bool, accent: Color32, system_dark: bool, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 104.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, id.label()));
     let key = Id::new(("theme_card", format!("{id:?}")));
     let ctx = ui.ctx();
     let hover = anim::bool_anim(ctx, key.with("h"), resp.hovered(), 16.0);
@@ -1211,12 +1241,14 @@ impl QueueDialog {
                         let (_, rect) = ui.allocate_space(vec2(190.0, 34.0));
                         let id = Id::new(("qd_item", q.id));
                         let resp = ui.interact(rect, id, Sense::click());
+                        let count = counts.get(&q.id).copied().unwrap_or(0);
+                        let spoken = format!("{}, {count}", q.display_name());
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.selected == q.id, &spoken));
                         let sel = anim::bool_anim(ui.ctx(), id.with("s"), self.selected == q.id, 14.0);
                         let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
                         let painter = ui.painter();
                         painter.rect_filled(rect, 8.0, lerp_color(fade(pal.row_hover, h * 1.6), pal.accent_soft, sel));
                         paint_text(painter, pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, q.display_name(), 14.0, lerp_color(pal.text_dim, pal.text, sel.max(h)), 120.0);
-                        let count = counts.get(&q.id).copied().unwrap_or(0);
                         paint_text(painter, pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, &count.to_string(), 12.0, pal.text_faint, 30.0);
                         if q.active {
                             widgets::dot(painter, pos2(rect.right() - 34.0, rect.center().y), 3.5, pal.success);
@@ -1247,6 +1279,33 @@ impl QueueDialog {
                         ui.label(RichText::new(tr("q.at_once")).color(pal.text_dim));
                         ui.add(Slider::new(&mut edit.max_concurrent, 1..=10));
                     });
+                    // One limit shared by the queue's running downloads.
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(tr("q.limit")).color(pal.text_dim));
+                        ui.add_space(4.0);
+                        let id = edit.id;
+                        for (label, v) in [(tr("menu.limit_none").to_string(), 0), ("512 KB/s".into(), 512), ("2 MB/s".into(), 2048), ("10 MB/s".into(), 10240)] {
+                            if widgets::chip(ui, pal, Id::new(("q_limit", id, v)), &label, edit.speed_limit_kbps == v).clicked() {
+                                edit.speed_limit_kbps = v;
+                            }
+                        }
+                        ui.add_space(4.0);
+                        let mut kbps = edit.speed_limit_kbps;
+                        let r = ui.add(
+                            egui::DragValue::new(&mut kbps)
+                                .range(0..=10_000_000)
+                                .speed(16.0)
+                                .custom_formatter(|v, _| if v < 1.0 { "—".into() } else { format!("{v:.0} KB/s") })
+                                .custom_parser(|t| t.trim().trim_end_matches("KB/s").trim().parse::<f64>().ok().or(Some(0.0))),
+                        );
+                        if r.changed() {
+                            edit.speed_limit_kbps = kbps;
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr("q.limit_tip"));
                     ui.add_space(8.0);
                     toggle_row(ui, pal, tr("q.scheduler"), tr("q.scheduler_sub"), &mut edit.schedule.enabled);
                     let reveal = anim::bool_anim(ui.ctx(), Id::new(("sched_reveal", edit.id)), edit.schedule.enabled, 12.0);
@@ -1293,7 +1352,11 @@ impl QueueDialog {
                         }
                     });
                     if let Some(l) = live {
-                        if l.name != edit.name || l.max_concurrent != edit.max_concurrent || l.schedule != edit.schedule {
+                        if l.name != edit.name
+                            || l.max_concurrent != edit.max_concurrent
+                            || l.schedule != edit.schedule
+                            || l.speed_limit_kbps != edit.speed_limit_kbps
+                        {
                             engine.update_queue(edit);
                         }
                     }

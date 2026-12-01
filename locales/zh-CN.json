@@ -496,7 +496,7 @@
   "det.tab_info": "信息",
   "det.tab_parts": "连接",
   "det.tab_log": "日志",
-  "det.log_empty": "自 ByteRush 启动以来，此下载没有任何记录",
+  "det.log_empty": "此下载暂无记录",
   "det.parts_none": "下载开始后，分段会显示在这里",
   "det.parts_done": "已完成：所有分段都已下载",
   "det.col_part": "分段",
@@ -523,5 +523,46 @@
   "log.ck_bad": "校验和不匹配",
   "log.scan_clean": "病毒扫描：未发现威胁",
   "log.scan_threat": "病毒扫描：发现威胁",
-  "log.scan_na": "病毒扫描：Microsoft Defender 不可用"
+  "log.scan_na": "病毒扫描：Microsoft Defender 不可用",
+
+  "menu.log": "显示日志",
+  "menu.check_again": "再次检查文件",
+  "menu.copy_checksum": "复制校验和",
+  "toast.retry_in": "{n} 分钟后重试",
+  "toast.file_missing": "文件已不存在",
+  "toast.checking": "正在检查文件…",
+  "toast.checksum_copied": "已复制校验和",
+  "log.retry_later": "{n} 分钟后重试（第 {k} 次，共 {max} 次）",
+  "log.reopened": "ByteRush 已关闭并重新打开",
+
+  "set.retry": "重试失败的下载",
+  "set.retry_sub": "服务器错误导致下载停止时，在 2、5、10 分钟后重试（最多 {n} 次）",
+  "q.limit": "速度限制",
+  "q.limit_tip": "由此队列中所有正在运行的下载共享",
+
+  "tb.clear_tip": "从列表中清除 {n} 个已完成的下载。文件仍保留在磁盘上。",
+
+  "sel.count": "已选择 {n} 项",
+  "sel.count_size": "已选择 {n} 项 · {size}",
+
+  "det.part_a11y": "第 {n} 部分，{from} 至 {to}，{pct}%，{state}",
+
+  "grp.today": "今天",
+  "grp.yesterday": "昨天",
+  "grp.week": "本周早些时候",
+  "grp.earlier": "更早",
+  "grp.a11y_open": "{name}，{n} 个下载，已展开",
+  "grp.a11y_folded": "{name}，{n} 个下载，已折叠",
+
+  "set.extract": "解压 zip 文件",
+  "set.extract_sub": "完成的 .zip 下载会解压到同名文件夹中（保留 zip 文件）",
+  "toast.extracted": "已解压 {name}（{n} 个文件）",
+  "toast.extract_failed": "无法解压 {name}：{error}",
+  "log.extracted": "已将 {n} 个文件解压到 {folder}",
+  "log.extract_failed": "无法解压：{error}",
+  "log.extract_skipped": "未解压：校验和不匹配",
+
+  "jump.new": "新建下载",
+  "jump.paste": "下载已复制的链接",
+  "jump.folder": "打开下载文件夹"
 }

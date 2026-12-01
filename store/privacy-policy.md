@@ -17,7 +17,7 @@ When you send a link to ByteRush (by clicking a captured download, using the rig
 - your browser’s user agent;
 - the cookies of the site the link belongs to, only for a single link, and only when “Share the site’s cookies with ByteRush” is on (it can be turned off in the extension’s options).
 
-When you choose “Download all links on this page…”, the extension reads the link addresses on that page and sends the ones matching your file types. When it sends a single link (a captured download or “Download link with ByteRush”), it also looks on that page for a checksum shown next to the link or on a line naming the file, and sends only that checksum, so the app can check the finished file. It does not send anything else from the page.
+When you choose “Download all links on this page…”, the extension reads the link addresses on that page and sends the ones matching your file types. When it sends links from a page (a captured download, “Download link with ByteRush” or “Download all links on this page…”), it also looks on that page for the checksum shown next to each link or on a line naming its file, and sends only those checksums, so the app can check the finished files. It does not send anything else from the page.
 
 The extension stores its settings in your browser’s local storage: the app port, whether capture is on, file types, the size threshold, excluded sites and the cookie-sharing choice.
 

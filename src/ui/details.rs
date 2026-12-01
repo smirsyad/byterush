@@ -101,22 +101,25 @@ impl App {
         let ccol = theme::category_color(cat);
         let ic = pos2(area.left() + 22.0, area.top() + 22.0);
         widgets::icon_disc(&painter, ic, 22.0, cat.icon(), ccol, 1.0);
-        paint_text(&painter, pos2(ic.x + 34.0, area.top() + 2.0), Align2::LEFT_TOP, &row.rec.file_name, 16.0, pal.text, left_w - 60.0);
+        let name_r = paint_text(&painter, pos2(ic.x + 34.0, area.top() + 2.0), Align2::LEFT_TOP, &row.rec.file_name, 16.0, pal.text, left_w - 60.0);
         let scol = anim::smooth_color(&ctx, Id::new(("dsc", row.id)), status_color(pal, row), 8.0);
         let pulse = (row.rec.status == Status::Downloading && anim::enabled()).then(|| ((now * 0.9) % 1.0) as f32);
         let badge = widgets::paint_badge(&painter, pos2(ic.x + 34.0, area.top() + 37.0), row.status_text(), scol, 1.0, pulse);
+        widgets::a11y_label(ui, name_r.union(badge), Id::new(("a11y_det_name", row.id)), format!("{}, {}", row.rec.file_name, row.status_text()));
         self.details_tabs(ui, pal, badge, area.left() + left_w);
 
         let y0 = area.top() + 62.0;
         let label_w = 78.0;
-        let kv = |y: f32, k: &str, v: &str| {
-            paint_text(&painter, pos2(area.left(), y), Align2::LEFT_TOP, k, 12.0, pal.text_faint, label_w - 6.0);
-            paint_text(&painter, pos2(area.left() + label_w, y), Align2::LEFT_TOP, v, 12.0, pal.text_dim, left_w - label_w - 4.0);
+        let kv = |ui: &Ui, y: f32, k: &str, v: &str| {
+            let a = paint_text(&painter, pos2(area.left(), y), Align2::LEFT_TOP, k, 12.0, pal.text_faint, label_w - 6.0);
+            let b = paint_text(&painter, pos2(area.left() + label_w, y), Align2::LEFT_TOP, v, 12.0, pal.text_dim, left_w - label_w - 4.0);
+            widgets::a11y_label(ui, a.union(b), Id::new(("a11y_kv", k)), format!("{k}: {v}"));
         };
-        kv(y0, tr("det.link"), &row.rec.url);
-        kv(y0 + 19.0, tr("det.saved_to"), &row.rec.path().display().to_string());
+        kv(ui, y0, tr("det.link"), &row.rec.url);
+        kv(ui, y0 + 19.0, tr("det.saved_to"), &row.rec.path().display().to_string());
         if let Status::Failed(e) = &row.rec.status {
-            paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, e, 12.0, pal.danger, left_w);
+            let r = paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, e, 12.0, pal.danger, left_w);
+            widgets::a11y_label(ui, r, Id::new("a11y_det_err"), trf("log.failed", &[("error", e)]));
         } else if let Some((text, col)) = checksum_line(pal, row) {
             paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, tr("det.checksum"), 12.0, pal.text_faint, label_w - 6.0);
             let mut vx = area.left() + label_w;
@@ -125,8 +128,11 @@ impl App {
                 vx += 15.0;
             }
             let r = paint_text(&painter, pos2(vx, y0 + 38.0), Align2::LEFT_TOP, &text, 12.0, col, left_w - (vx - area.left()) - 4.0);
+            let spoken = format!("{}: {text}", tr("det.checksum"));
+            let resp = ui.interact(r, Id::new(("det_ck", row.id)), Sense::hover());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
             if let Some(h) = &row.rec.checksum {
-                ui.interact(r, Id::new(("det_ck", row.id)), Sense::hover()).on_hover_text(trf("det.ck_tip", &[("hash", h)]));
+                resp.on_hover_text(trf("det.ck_tip", &[("hash", h)]));
             }
         }
 
@@ -200,8 +206,9 @@ impl App {
         for (i, (k, v)) in stats.iter().enumerate() {
             let cx = sx + (i % 2) as f32 * col_w;
             let cy = area.top() + (i / 2) as f32 * 42.0;
-            paint_text(&painter, pos2(cx, cy), Align2::LEFT_TOP, k, 11.0, pal.text_faint, col_w - 8.0);
-            paint_text(&painter, pos2(cx, cy + 15.0), Align2::LEFT_TOP, v, 14.0, pal.text, col_w - 8.0);
+            let a = paint_text(&painter, pos2(cx, cy), Align2::LEFT_TOP, k, 11.0, pal.text_faint, col_w - 8.0);
+            let b = paint_text(&painter, pos2(cx, cy + 15.0), Align2::LEFT_TOP, v, 14.0, pal.text, col_w - 8.0);
+            widgets::a11y_label(ui, a.union(b), Id::new(("a11y_stat", i)), format!("{k}: {v}"));
         }
 
         // Speed graph (leaves room for the hide button in the corner)
@@ -234,7 +241,7 @@ impl App {
                 .on_hover_cursor(CursorIcon::PointingHand);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label));
             if resp.clicked() {
-                self.details_tab = i;
+                self.set_details_tab(i);
             }
             let h = anim::bool_anim(&ctx, Id::new(("det_tab_h", i)), resp.hovered(), 18.0);
             let col = if selected { pal.text } else { anim::lerp_color(pal.text_faint, pal.text, h * 0.6) };
@@ -306,7 +313,7 @@ fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
     ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
         ScrollArea::vertical().id_salt(("parts", row.id)).auto_shrink([false, false]).show(ui, |ui| {
             for (i, s) in segs.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                 let p = ui.painter();
                 let y = r.center().y;
                 let at = |k: usize| pos2(r.left() + cols[k], y);
@@ -328,12 +335,17 @@ fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
                     (tr("det.part_waiting"), pal.text_faint)
                 };
                 paint_text(p, at(3), Align2::LEFT_CENTER, state, 12.0, scol, 120.0);
+                let spoken = trf("det.part_a11y", &[("n", &(i + 1)), ("from", &util::format_size(s.start)), ("to", &end), ("pct", &format!("{:.0}", frac * 100.0)), ("state", &state)]);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
             }
         });
     });
 }
 
 /// Log tab: this session's events for the download, newest at the bottom.
+/// Width of the Log tab's time column ("23:59:59" and a gap).
+const TIME_W: f32 = 58.0;
+
 fn log_list(ui: &mut Ui, pal: &Palette, id: u64, log: &[(i64, LogEntry)], region: Rect) {
     if log.is_empty() {
         paint_text(ui.painter(), pos2(region.left(), region.top() + 4.0), Align2::LEFT_TOP, tr("det.log_empty"), 12.0, pal.text_faint, region.width());
@@ -347,14 +359,31 @@ fn log_list(ui: &mut Ui, pal: &Palette, id: u64, log: &[(i64, LogEntry)], region
                 let time = chrono::DateTime::from_timestamp(*t, 0)
                     .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
                     .unwrap_or_default();
+                // The time in the same font as the message (a monospace font sits on a different
+                // baseline), in a fixed-width column so the messages line up.
                 ui.horizontal_top(|ui| {
-                    ui.label(RichText::new(time).size(12.0).color(pal.text_faint).monospace());
-                    ui.add_space(6.0);
+                    ui.allocate_ui_with_layout(vec2(TIME_W, 0.0), Layout::left_to_right(Align::TOP), |ui| {
+                        ui.set_min_width(TIME_W);
+                        ui.label(RichText::new(time).size(12.0).color(pal.text_faint));
+                    });
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(col)).wrap());
                 });
             }
         });
     });
+}
+
+impl App {
+    /// Switches the details panel's tab and remembers it.
+    pub(crate) fn set_details_tab(&mut self, tab: usize) {
+        self.details_tab = tab;
+        if self.settings.details_tab != tab {
+            let mut s = self.settings.clone();
+            s.details_tab = tab;
+            self.engine.update_settings(s.clone());
+            self.settings = s;
+        }
+    }
 }
 
 /// A log entry in words, and its colour.
@@ -383,5 +412,12 @@ fn log_text(pal: &Palette, e: &LogEntry) -> (String, Color32) {
         LogEntry::Scanned(ScanResult::Clean) => (tr("log.scan_clean").into(), pal.success),
         LogEntry::Scanned(ScanResult::Threat) => (tr("log.scan_threat").into(), pal.danger),
         LogEntry::Scanned(ScanResult::Unavailable) => (tr("log.scan_na").into(), pal.text_faint),
+        LogEntry::RetryLater { attempt, max, minutes } => {
+            (trf("log.retry_later", &[("n", minutes), ("k", attempt), ("max", max)]), pal.warning)
+        }
+        LogEntry::Reopened => (tr("log.reopened").into(), pal.text_faint),
+        LogEntry::Extracted { files, folder } => (trf("log.extracted", &[("n", files), ("folder", folder)]), pal.success),
+        LogEntry::ExtractFailed(e) => (trf("log.extract_failed", &[("error", e)]), pal.danger),
+        LogEntry::ExtractSkipped => (tr("log.extract_skipped").into(), pal.warning),
     }
 }

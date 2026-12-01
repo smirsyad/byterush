@@ -201,7 +201,8 @@ impl App {
 /// In a narrow window (`narrow` 1) the heading becomes a short divider and the button hides.
 fn section(ui: &mut Ui, pal: &Palette, title: &str, action_tip: Option<&str>, narrow: f32) -> bool {
     ui.add_space(8.0);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let (r, head) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    head.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     let wide = 1.0 - narrow;
     if wide > 0.01 {
         ui.painter().text(

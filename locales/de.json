@@ -496,7 +496,7 @@
   "det.tab_info": "Info",
   "det.tab_parts": "Verbindungen",
   "det.tab_log": "Protokoll",
-  "det.log_empty": "Seit dem Start von ByteRush ist mit diesem Download nichts passiert",
+  "det.log_empty": "Für diesen Download ist noch nichts protokolliert",
   "det.parts_none": "Die Teile erscheinen hier, sobald der Download startet",
   "det.parts_done": "Fertig: alle Teile sind geladen",
   "det.col_part": "Teil",
@@ -523,5 +523,46 @@
   "log.ck_bad": "Prüfsumme stimmt nicht",
   "log.scan_clean": "Virenprüfung: keine Bedrohung",
   "log.scan_threat": "Virenprüfung: Bedrohung gefunden",
-  "log.scan_na": "Virenprüfung: Microsoft Defender ist nicht verfügbar"
+  "log.scan_na": "Virenprüfung: Microsoft Defender ist nicht verfügbar",
+
+  "menu.log": "Protokoll anzeigen",
+  "menu.check_again": "Datei erneut prüfen",
+  "menu.copy_checksum": "Prüfsumme kopieren",
+  "toast.retry_in": "Neuer Versuch in {n} Min.",
+  "toast.file_missing": "Die Datei ist nicht mehr vorhanden",
+  "toast.checking": "Datei wird geprüft…",
+  "toast.checksum_copied": "Prüfsumme kopiert",
+  "log.retry_later": "Neuer Versuch in {n} Min. (Versuch {k} von {max})",
+  "log.reopened": "ByteRush wurde geschlossen und wieder geöffnet",
+
+  "set.retry": "Fehlgeschlagene Downloads wiederholen",
+  "set.retry_sub": "Stoppt ein Serverfehler einen Download, nach 2, 5 und 10 Minuten erneut versuchen (bis zu {n}-mal)",
+  "q.limit": "Geschwindigkeitslimit",
+  "q.limit_tip": "Gilt gemeinsam für alle laufenden Downloads dieser Warteschlange",
+
+  "tb.clear_tip": "Die {n} fertigen Downloads aus der Liste entfernen. Die Dateien bleiben erhalten.",
+
+  "sel.count": "{n} ausgewählt",
+  "sel.count_size": "{n} ausgewählt · {size}",
+
+  "det.part_a11y": "Teil {n}, {from} bis {to}, {pct} %, {state}",
+
+  "grp.today": "Heute",
+  "grp.yesterday": "Gestern",
+  "grp.week": "Diese Woche",
+  "grp.earlier": "Älter",
+  "grp.a11y_open": "{name}, {n} Downloads, eingeblendet",
+  "grp.a11y_folded": "{name}, {n} Downloads, eingeklappt",
+
+  "set.extract": "ZIP-Dateien entpacken",
+  "set.extract_sub": "Fertige .zip-Downloads werden in einen gleichnamigen Ordner entpackt (die ZIP-Datei bleibt erhalten)",
+  "toast.extracted": "{name} entpackt ({n} Dateien)",
+  "toast.extract_failed": "{name} konnte nicht entpackt werden: {error}",
+  "log.extracted": "{n} Dateien nach {folder} entpackt",
+  "log.extract_failed": "Entpacken fehlgeschlagen: {error}",
+  "log.extract_skipped": "Nicht entpackt: Die Prüfsumme stimmt nicht",
+
+  "jump.new": "Neuer Download",
+  "jump.paste": "Kopierten Link herunterladen",
+  "jump.folder": "Download-Ordner öffnen"
 }

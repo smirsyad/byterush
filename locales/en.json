@@ -496,7 +496,7 @@
   "det.tab_info": "Info",
   "det.tab_parts": "Connections",
   "det.tab_log": "Log",
-  "det.log_empty": "Nothing has happened to this download since ByteRush started",
+  "det.log_empty": "Nothing logged for this download yet",
   "det.parts_none": "Parts show here once the download starts",
   "det.parts_done": "Finished: all parts are done",
   "det.col_part": "Part",
@@ -523,5 +523,46 @@
   "log.ck_bad": "Checksum doesn't match",
   "log.scan_clean": "Virus scan: no threats found",
   "log.scan_threat": "Virus scan: threat found",
-  "log.scan_na": "Virus scan: Microsoft Defender isn't available"
+  "log.scan_na": "Virus scan: Microsoft Defender isn't available",
+
+  "menu.log": "Show log",
+  "menu.check_again": "Check file again",
+  "menu.copy_checksum": "Copy checksum",
+  "toast.retry_in": "Trying again in {n} min",
+  "toast.file_missing": "The file isn't there any more",
+  "toast.checking": "Checking the file…",
+  "toast.checksum_copied": "Checksum copied",
+  "log.retry_later": "Trying again in {n} min (attempt {k} of {max})",
+  "log.reopened": "ByteRush was closed and opened again",
+
+  "set.retry": "Retry failed downloads",
+  "set.retry_sub": "When a server error stops a download, try again after 2, 5 and 10 minutes (up to {n} times)",
+  "q.limit": "Speed limit",
+  "q.limit_tip": "Shared by all of this queue's running downloads",
+
+  "tb.clear_tip": "Clear the {n} finished downloads from the list. Files stay on disk.",
+
+  "sel.count": "{n} selected",
+  "sel.count_size": "{n} selected · {size}",
+
+  "det.part_a11y": "Part {n}, {from} to {to}, {pct}%, {state}",
+
+  "grp.today": "Today",
+  "grp.yesterday": "Yesterday",
+  "grp.week": "Earlier this week",
+  "grp.earlier": "Older",
+  "grp.a11y_open": "{name}, {n} downloads, shown",
+  "grp.a11y_folded": "{name}, {n} downloads, folded",
+
+  "set.extract": "Unpack zip files",
+  "set.extract_sub": "Finished .zip downloads are unpacked into a folder named after them (the zip is kept)",
+  "toast.extracted": "Unpacked {name} ({n} files)",
+  "toast.extract_failed": "Couldn't unpack {name}: {error}",
+  "log.extracted": "Unpacked {n} files into {folder}",
+  "log.extract_failed": "Couldn't unpack: {error}",
+  "log.extract_skipped": "Not unpacked: the checksum doesn't match",
+
+  "jump.new": "New download",
+  "jump.paste": "Download the copied link",
+  "jump.folder": "Open downloads folder"
 }

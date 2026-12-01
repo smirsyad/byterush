@@ -496,7 +496,7 @@
   "det.tab_info": "情報",
   "det.tab_parts": "接続",
   "det.tab_log": "ログ",
-  "det.log_empty": "ByteRush の起動後、このダウンロードの記録はありません",
+  "det.log_empty": "このダウンロードの記録はまだありません",
   "det.parts_none": "ダウンロードが始まると、パートがここに表示されます",
   "det.parts_done": "完了：すべてのパートが終わりました",
   "det.col_part": "パート",
@@ -523,5 +523,46 @@
   "log.ck_bad": "チェックサム不一致",
   "log.scan_clean": "ウイルススキャン：脅威なし",
   "log.scan_threat": "ウイルススキャン：脅威を検出",
-  "log.scan_na": "ウイルススキャン：Microsoft Defender を利用できません"
+  "log.scan_na": "ウイルススキャン：Microsoft Defender を利用できません",
+
+  "menu.log": "ログを表示",
+  "menu.check_again": "ファイルを再確認",
+  "menu.copy_checksum": "チェックサムをコピー",
+  "toast.retry_in": "{n} 分後に再試行します",
+  "toast.file_missing": "ファイルが見つかりません",
+  "toast.checking": "ファイルを確認しています…",
+  "toast.checksum_copied": "チェックサムをコピーしました",
+  "log.retry_later": "{n} 分後に再試行（{max} 回中 {k} 回目）",
+  "log.reopened": "ByteRush を閉じて再度開きました",
+
+  "set.retry": "失敗したダウンロードを再試行",
+  "set.retry_sub": "サーバーエラーで止まったダウンロードを 2、5、10 分後に再試行します（最大 {n} 回）",
+  "q.limit": "速度制限",
+  "q.limit_tip": "このキューで実行中のすべてのダウンロードで共有されます",
+
+  "tb.clear_tip": "完了した {n} 件のダウンロードを一覧から消去します。ファイルはディスクに残ります。",
+
+  "sel.count": "{n} 件を選択",
+  "sel.count_size": "{n} 件を選択 · {size}",
+
+  "det.part_a11y": "パート {n}、{from}～{to}、{pct}%、{state}",
+
+  "grp.today": "今日",
+  "grp.yesterday": "昨日",
+  "grp.week": "今週",
+  "grp.earlier": "それ以前",
+  "grp.a11y_open": "{name}、{n} 件のダウンロード、展開",
+  "grp.a11y_folded": "{name}、{n} 件のダウンロード、折りたたみ",
+
+  "set.extract": "zip ファイルを展開",
+  "set.extract_sub": "完了した .zip ダウンロードを同じ名前のフォルダーに展開します（zip は残ります）",
+  "toast.extracted": "{name} を展開しました（{n} 個のファイル）",
+  "toast.extract_failed": "{name} を展開できません: {error}",
+  "log.extracted": "{folder} に {n} 個のファイルを展開しました",
+  "log.extract_failed": "展開できません: {error}",
+  "log.extract_skipped": "展開しませんでした: チェックサムが一致しません",
+
+  "jump.new": "新しいダウンロード",
+  "jump.paste": "コピーしたリンクをダウンロード",
+  "jump.folder": "ダウンロード フォルダーを開く"
 }

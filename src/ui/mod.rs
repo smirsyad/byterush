@@ -2,6 +2,7 @@ pub mod anim;
 mod app;
 mod details;
 mod dialogs;
+mod icons;
 mod list;
 mod rows;
 mod sidebar;

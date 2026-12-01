@@ -25,6 +25,10 @@ pub enum ToastAction {
     Restart(u64),
     /// Ask to delete it with its file (a checksum mismatch).
     AskDelete(u64),
+    /// Open the details panel on its Log tab (a failure).
+    ShowLog(u64),
+    /// Open the folder a download's zip was unpacked into.
+    OpenExtracted(u64),
 }
 
 struct Toast {
@@ -165,6 +169,19 @@ impl Toasts {
                 area.show(ctx, |ui| {
                     ui.set_min_size(rect.size());
                     let body = ui.interact(rect, Id::new(("toast_body", t.id)), Sense::click());
+                    // Named after what it says, and announced when it appears (a live region), so
+                    // screen readers read it without moving the focus.
+                    let spoken = match &t.detail {
+                        Some(d) => format!("{}. {d}", t.text),
+                        None => t.text.clone(),
+                    };
+                    body.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
+                    let urgent = t.kind == ToastKind::Error;
+                    ui.ctx().accesskit_node_builder(body.id, |node| {
+                        use egui::accesskit::{Live, Role};
+                        node.set_role(if urgent { Role::Alert } else { Role::Status });
+                        node.set_live(if urgent { Live::Assertive } else { Live::Polite });
+                    });
                     hovered = body.hovered();
                     for (i, br) in button_rects.iter().enumerate() {
                         let b = ui.interact(*br, Id::new(("toast_btn", t.id, i)), Sense::click());

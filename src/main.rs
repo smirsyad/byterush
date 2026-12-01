@@ -23,10 +23,16 @@ fn main() -> eframe::Result<()> {
     if !links.is_empty() && forward_links(&links) {
         return Ok(());
     }
+    // A jump-list task (right-click ByteRush on the taskbar): --new, --paste, --open-folder.
+    let command = if stage == 0 { cli_command() } else { None };
     if !engine::isolated() && !win32::claim_single_instance() && stage == 0 {
-        // A sign-in launch finding ByteRush already open must not pop its window up.
-        if !at_sign_in {
-            win32::signal_running_instance();
+        match command {
+            Some(c) => {
+                win32::send_command(c);
+            }
+            // A sign-in launch finding ByteRush already open must not pop its window up.
+            None if !at_sign_in => win32::signal_running_instance(),
+            None => {}
         }
         return Ok(());
     }
@@ -155,6 +161,16 @@ fn pick_renderer(stage: u8) -> (eframe::Renderer, eframe::wgpu::Backends) {
     (glow_r, Backends::VULKAN)
 }
 
+/// A jump-list task on the command line.
+fn cli_command() -> Option<u32> {
+    std::env::args().skip(1).find_map(|a| match a.as_str() {
+        "--new" => Some(win32::command::NEW),
+        "--paste" => Some(win32::command::PASTE),
+        "--open-folder" => Some(win32::command::OPEN_FOLDER),
+        _ => None,
+    })
+}
+
 /// Links given on the command line: `--add <url>`, bare http(s) links, and files that hold
 /// links (`.url` shortcuts, `.txt` lists), which is what Explorer's Send to passes.
 fn cli_links() -> Vec<String> {
@@ -168,7 +184,7 @@ fn cli_links() -> Vec<String> {
                     links.extend(dropzone::links_in(&u.to_string_lossy()));
                 }
             }
-            "--autostart" => {}
+            "--autostart" | "--new" | "--paste" | "--open-folder" => {}
             _ if s.starts_with("http://") || s.starts_with("https://") => links.extend(dropzone::links_in(&s)),
             _ => {
                 let p = std::path::PathBuf::from(&a);

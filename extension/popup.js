@@ -89,7 +89,7 @@ $("grab").addEventListener("click", async () => {
     btn.disabled = !online;
     return;
   }
-  const res = await chrome.runtime.sendMessage({ type: "send", urls: links, referrer: activeTab.url });
+  const res = await chrome.runtime.sendMessage({ type: "send", urls: links, referrer: activeTab.url, tabId: activeTab.id });
   btn.disabled = !online;
   toast(res && res.ok ? `Sent ${links.length} link${links.length > 1 ? "s" : ""} to ByteRush` : (res && res.error) || "Failed", res && res.ok ? "ok" : "err");
 });

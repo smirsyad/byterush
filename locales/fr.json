@@ -496,7 +496,7 @@
   "det.tab_info": "Infos",
   "det.tab_parts": "Connexions",
   "det.tab_log": "Journal",
-  "det.log_empty": "Rien ne s’est passé pour ce téléchargement depuis le lancement de ByteRush",
+  "det.log_empty": "Rien n’est encore consigné pour ce téléchargement",
   "det.parts_none": "Les parties s’affichent ici dès que le téléchargement commence",
   "det.parts_done": "Terminé : toutes les parties sont faites",
   "det.col_part": "Partie",
@@ -523,5 +523,46 @@
   "log.ck_bad": "Somme de contrôle incorrecte",
   "log.scan_clean": "Analyse : aucune menace",
   "log.scan_threat": "Analyse : menace trouvée",
-  "log.scan_na": "Analyse : Microsoft Defender n’est pas disponible"
+  "log.scan_na": "Analyse : Microsoft Defender n’est pas disponible",
+
+  "menu.log": "Afficher le journal",
+  "menu.check_again": "Vérifier à nouveau le fichier",
+  "menu.copy_checksum": "Copier la somme de contrôle",
+  "toast.retry_in": "Nouvel essai dans {n} min",
+  "toast.file_missing": "Le fichier n'est plus là",
+  "toast.checking": "Vérification du fichier…",
+  "toast.checksum_copied": "Somme de contrôle copiée",
+  "log.retry_later": "Nouvel essai dans {n} min (essai {k} sur {max})",
+  "log.reopened": "ByteRush a été fermé puis rouvert",
+
+  "set.retry": "Réessayer les téléchargements échoués",
+  "set.retry_sub": "Si une erreur du serveur arrête un téléchargement, réessayer après 2, 5 et 10 minutes (jusqu'à {n} fois)",
+  "q.limit": "Limite de vitesse",
+  "q.limit_tip": "Partagée par tous les téléchargements en cours de cette file",
+
+  "tb.clear_tip": "Retirer de la liste les {n} téléchargements terminés. Les fichiers restent sur le disque.",
+
+  "sel.count": "{n} sélectionnés",
+  "sel.count_size": "{n} sélectionnés · {size}",
+
+  "det.part_a11y": "Partie {n}, de {from} à {to}, {pct} %, {state}",
+
+  "grp.today": "Aujourd'hui",
+  "grp.yesterday": "Hier",
+  "grp.week": "Cette semaine",
+  "grp.earlier": "Plus ancien",
+  "grp.a11y_open": "{name}, {n} téléchargements, affiché",
+  "grp.a11y_folded": "{name}, {n} téléchargements, replié",
+
+  "set.extract": "Décompresser les fichiers zip",
+  "set.extract_sub": "Les téléchargements .zip terminés sont décompressés dans un dossier du même nom (le zip est conservé)",
+  "toast.extracted": "{name} décompressé ({n} fichiers)",
+  "toast.extract_failed": "Impossible de décompresser {name} : {error}",
+  "log.extracted": "{n} fichiers décompressés dans {folder}",
+  "log.extract_failed": "Décompression impossible : {error}",
+  "log.extract_skipped": "Non décompressé : la somme de contrôle ne correspond pas",
+
+  "jump.new": "Nouveau téléchargement",
+  "jump.paste": "Télécharger le lien copié",
+  "jump.folder": "Ouvrir le dossier des téléchargements"
 }

@@ -43,12 +43,15 @@ function notify(title, message) {
 }
 
 async function handoff(urls, { name, referrer, tabId } = {}) {
-  // One link from a known page: look on that page for the checksum it publishes for the file.
+  // Links from a known page: look on that page for the checksum it publishes for each file.
   let checksum = null;
-  if (urls.length === 1 && tabId !== undefined && tabId >= 0) {
-    checksum = await pageChecksum(tabId, urls[0], name).catch(() => null);
+  let checksums = null;
+  if (urls.length && tabId !== undefined && tabId >= 0) {
+    const found = await pageChecksums(tabId, urls, urls.length === 1 ? name : null).catch(() => ({}));
+    if (urls.length === 1) checksum = found[urls[0]] || null;
+    else checksums = found;
   }
-  const res = await BR.send({ urls, name, referrer, checksum });
+  const res = await BR.send({ urls, name, referrer, checksum, checksums });
   if (res.ok) {
     flashBadge("✓", "#5B7CFF");
   } else {
@@ -148,7 +151,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       notify("ByteRush", "No downloadable links found on this page.");
       return;
     }
-    handoff(links, { referrer });
+    handoff(links, { referrer, tabId: tab.id });
   }
 });
 
@@ -170,17 +173,22 @@ async function tabFor(pageUrl) {
 }
 
 /**
- * Looks on the page in `tabId` for a checksum that clearly belongs to the file at `linkUrl`:
- * one next to the link itself (in its table row, list item or a small block around it), or on
- * a line that names the file. Several different hashes there means it can't tell which one is
- * this file's, so it gives up. Only the hash (or nothing) comes back; the page's text stays in
- * the page.
+ * Looks on the page in `tabId` for checksums that clearly belong to the files at `linkUrls`
+ * (`fileName`: the name of a single link's file, if known). For each link: one next to the link
+ * itself (in its table row, list item or a small block around it), or on a line that names the
+ * file. Several different hashes there means it can't tell which one is this file's, so that
+ * link gets none; so does a hash found for two different links. Only the hashes come back
+ * ({link: hash}); the page's text stays in the page.
  */
-async function pageChecksum(tabId, linkUrl, fileName) {
+async function pageChecksums(tabId, linkUrls, fileName) {
   const run = chrome.scripting.executeScript({
     target: { tabId },
-    args: [linkUrl, fileName || ""],
-    func: (linkUrl, fileName) => {
+    args: [linkUrls.slice(0, 500), fileName || ""],
+    func: (linkUrls, fileName) => {
+      const pageText = document.body.innerText || "";
+      const pageLines = pageText.split("\n");
+      const anchorsAll = [...document.querySelectorAll("a[href]")];
+      const one = (linkUrl, fileName) => {
       const HEX = /\b(?:[0-9a-f]{128}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b/gi;
       const strip = (u) => u.split(/[?#]/)[0];
       const lastPart = (u) => {
@@ -204,7 +212,7 @@ async function pageChecksum(tabId, linkUrl, fileName) {
       };
       // 1. Next to the link.
       const lower = name.toLowerCase();
-      const anchors = [...document.querySelectorAll("a[href]")].filter((a) => {
+      const anchors = anchorsAll.filter((a) => {
         const href = strip(a.href);
         return href === strip(linkUrl) || (lower && lastPart(href).toLowerCase() === lower);
       });
@@ -223,17 +231,31 @@ async function pageChecksum(tabId, linkUrl, fileName) {
       if (lower) {
         const esc = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const named = new RegExp("(^|[^\\w.-])" + esc + "($|[^\\w.-])", "i");
-        const lines = (document.body.innerText || "").split("\n").filter((l) => named.test(l));
+        const lines = pageLines.filter((l) => named.test(l));
         const found = pick([...new Set(lines.flatMap(hashes))]);
         if (found) return found;
       }
       return null;
+      };
+      const out = {};
+      const owners = {};
+      for (const u of linkUrls) {
+        const h = one(u, linkUrls.length === 1 ? fileName : "");
+        if (!h) continue;
+        out[u] = h;
+        (owners[h] = owners[h] || []).push(u);
+      }
+      // One hash next to two different files belongs to neither for sure.
+      for (const [h, us] of Object.entries(owners)) {
+        if (us.length > 1) us.forEach((u) => delete out[u]);
+      }
+      return out;
     },
   });
-  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), linkUrls.length > 1 ? 4000 : 1500));
   const result = await Promise.race([run, timeout]);
-  const hash = Array.isArray(result) && result[0] ? result[0].result : null;
-  return typeof hash === "string" ? hash : null;
+  const found = Array.isArray(result) && result[0] ? result[0].result : null;
+  return found && typeof found === "object" ? found : {};
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +289,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     return true; // async reply
   }
   if (msg && msg.type === "send") {
-    handoff(msg.urls, { referrer: msg.referrer }).then(reply);
+    handoff(msg.urls, { referrer: msg.referrer, tabId: msg.tabId }).then(reply);
     return true;
   }
   return false;

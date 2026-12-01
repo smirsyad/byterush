@@ -237,6 +237,9 @@ pub struct Queue {
     pub max_concurrent: usize,
     #[serde(default)]
     pub schedule: Schedule,
+    /// Shared by all of this queue's running downloads (KB/s, 0 = none).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speed_limit_kbps: u64,
     #[serde(skip)]
     pub active: bool,
     #[serde(skip)]
@@ -252,6 +255,7 @@ impl Queue {
             name: name.to_string(),
             max_concurrent: 2,
             schedule: Schedule::default(),
+            speed_limit_kbps: 0,
             active: false,
             last_start_key: None,
             last_stop_key: None,
@@ -379,10 +383,20 @@ pub struct Settings {
     pub ui_zoom: f32,
     /// Height of the details panel (drag its top edge).
     pub details_h: f32,
+    /// The details panel's last tab (Info, Connections, Log).
+    pub details_tab: usize,
+    /// Date groups folded away in the list (bit 0 Today, 1 Yesterday, 2 This week, 3 Earlier).
+    pub collapsed_groups: u8,
     /// Confetti when a download over 1 GB or a whole queue finishes.
     pub celebrate: bool,
     /// Continue downloads that stopped because the network went away, once it's back.
     pub auto_resume: bool,
+    /// Try downloads that failed on a server error (5xx, rate limited) again a few minutes later.
+    pub retry_failed: bool,
+    /// How many times (then it stays failed).
+    pub retry_max: u32,
+    /// Unpack finished .zip downloads into a folder named after them.
+    pub auto_extract: bool,
     pub on_metered: PowerAction,
     pub on_battery: PowerAction,
     /// When a new download's file already exists: replace it (else keep both, renaming).
@@ -496,8 +510,13 @@ impl Default for Settings {
             check_updates: true,
             ui_zoom: 1.0,
             details_h: 246.0,
+            details_tab: 0,
+            collapsed_groups: 0,
             celebrate: false,
             auto_resume: true,
+            retry_failed: true,
+            retry_max: 3,
+            auto_extract: false,
             on_metered: PowerAction::Continue,
             on_battery: PowerAction::Continue,
             replace_existing: false,

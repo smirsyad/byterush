@@ -959,3 +959,224 @@ fn portable_marker_moves_the_data_folder() {
     assert_eq!(found, Some(exe_dir.join("data")));
     assert_eq!(portable_dir(), None);
 }
+
+// ---------------------------------------------------------------------------
+// 0.2.4: automatic retries, queue speed limit, log kept across restarts
+// ---------------------------------------------------------------------------
+
+fn add_to(e: &Env, url: String, queue_id: Option<u64>) -> u64 {
+    e.engine.add(AddOptions {
+        checksum: None,
+        checksum_source: None,
+        find_checksum: false,
+        overwrite: false,
+        url,
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 2,
+        queue_id,
+        start: false,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    })
+}
+
+fn wait_failed(e: &Env, id: u64) -> Arc<Item> {
+    let item = e.engine.0.find(id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(matches!(item.rec.lock().status, Status::Failed(_)) && !item.is_running()) {
+        assert!(Instant::now() < deadline, "did not fail; status {:?}", item.rec.lock().status);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    item
+}
+
+#[test]
+fn server_errors_are_retried_later_and_client_errors_are_not() {
+    assert!(is_server_error(&anyhow::anyhow!("server responded 503 Service Unavailable")));
+    assert!(is_server_error(&anyhow::anyhow!("server keeps refusing connections (rate limited)")));
+    assert!(!is_server_error(&anyhow::anyhow!("server responded 404 Not Found")));
+    assert!(!is_server_error(&anyhow::anyhow!("server responded 403 Forbidden")));
+
+    let e = env("retrylater");
+    let mut st = e.engine.settings();
+    st.max_retries = 0;
+    st.retry_max = 2;
+    e.engine.update_settings(st);
+    let mut routes = Routes::new();
+    routes.insert("/down.zip".into(), (500, "text/plain", String::new(), Vec::new()));
+    routes.insert("/gone.zip".into(), (404, "text/plain", String::new(), Vec::new()));
+    let port = e.rt.block_on(serve_paths(Arc::new(routes), false, Arc::new(Default::default())));
+
+    // 404: stays failed, nothing scheduled.
+    let gone = add_to(&e, format!("http://127.0.0.1:{port}/gone.zip"), None);
+    e.engine.start(gone);
+    assert!(wait_failed(&e, gone).retry_at().is_none());
+
+    // 500: scheduled in 2 min, then 5 min, then given up (retry_max = 2).
+    let down = add_to(&e, format!("http://127.0.0.1:{port}/down.zip"), None);
+    e.engine.start(down);
+    let item = wait_failed(&e, down);
+    let at = item.retry_at().expect("a server error should schedule a retry");
+    assert!((at - util::now_unix() - 120).abs() <= 2, "first retry after 2 minutes");
+    assert!(e.engine.drain_events().iter().any(|ev| matches!(ev, Event::Failed { retry_minutes: Some(2), .. })));
+    // Due now: the retry tick starts it, it fails again, the next one is 5 minutes out.
+    item.retry_at.store(1, Relaxed);
+    e.engine.0.tick_retry();
+    std::thread::sleep(Duration::from_millis(200));
+    let item = wait_failed(&e, down);
+    let at = item.retry_at().expect("second retry");
+    assert!((at - util::now_unix() - 300).abs() <= 2, "second retry after 5 minutes");
+    item.retry_at.store(1, Relaxed);
+    e.engine.0.tick_retry();
+    std::thread::sleep(Duration::from_millis(200));
+    let item = wait_failed(&e, down);
+    assert!(item.retry_at().is_none(), "no more than retry_max attempts");
+    let retries = item.log_entries().iter().filter(|(_, l)| matches!(l, LogEntry::RetryLater { .. })).count();
+    assert_eq!(retries, 2);
+
+    // Starting it by hand gives it its retries back; pausing cancels a scheduled one.
+    e.engine.start(down);
+    let item = wait_failed(&e, down);
+    assert!(item.retry_at().is_some());
+    e.engine.pause(down);
+    assert!(item.retry_at().is_none());
+}
+
+#[test]
+fn retry_continues_the_download_once_the_server_is_back() {
+    let e = env("retryback");
+    let mut st = e.engine.settings();
+    st.max_retries = 0;
+    st.auto_resume = false; // a lost connection is then retried on the timer too
+    e.engine.update_settings(st);
+    let port = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let id = add_to(&e, format!("http://127.0.0.1:{port}/files/data.bin"), None);
+    e.engine.start(id);
+    let item = wait_failed(&e, id);
+    assert!(item.retry_at().is_some());
+    let data = Arc::new(pattern(1024 * 1024));
+    e.rt.block_on(serve_full(data.clone(), true, 0, None, usize::MAX, usize::MAX, port));
+    item.retry_at.store(1, Relaxed);
+    e.engine.0.tick_retry();
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+    assert!(item.retry_at().is_none() && item.retries.load(Relaxed) == 0);
+}
+
+#[test]
+fn queue_speed_limit_is_shared_by_its_downloads() {
+    let e = env("queuelimit");
+    let data = Arc::new(pattern(1024 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let qid = e.engine.add_queue("Slow");
+    let mut q = e.engine.queues().into_iter().find(|q| q.id == qid).unwrap();
+    q.speed_limit_kbps = 512;
+    e.engine.update_queue(&q);
+    let a = add_to(&e, format!("http://127.0.0.1:{port}/files/a.bin"), Some(qid));
+    let b = add_to(&e, format!("http://127.0.0.1:{port}/files/b.bin"), Some(qid));
+    let t0 = Instant::now();
+    e.engine.start(a);
+    e.engine.start(b);
+    wait(&e, a, 30, |i| i.rec.lock().status == Status::Completed);
+    wait(&e, b, 30, |i| i.rec.lock().status == Status::Completed);
+    let secs = t0.elapsed().as_secs_f64();
+    // 2 MB through one 512 KB/s limit: about 4 s (each alone would have taken about 2 s).
+    assert!(secs > 2.8, "the queue's limit should be shared, took {secs:.1} s");
+    // Remembered, and dropping the limit applies to the queue's limiter.
+    let again = Engine::with_data_file(e.rt.handle().clone(), { e.engine.0.save(); e.dir.join("state.json") });
+    assert_eq!(again.queues().iter().find(|q| q.id == qid).unwrap().speed_limit_kbps, 512);
+    q.speed_limit_kbps = 0;
+    e.engine.update_queue(&q);
+    assert_eq!(e.engine.0.queue_limits.read()[&qid].rate.load(Relaxed), 0);
+}
+
+#[test]
+fn log_of_unfinished_downloads_survives_a_restart() {
+    let e = env("logkeep");
+    let mut st = e.engine.settings();
+    st.max_retries = 0;
+    st.retry_failed = false;
+    e.engine.update_settings(st);
+    let data = Arc::new(pattern(64 * 1024));
+    let port = e.rt.block_on(serve(data.clone(), true, 0));
+    let done = add_to(&e, format!("http://127.0.0.1:{port}/files/done.bin"), None);
+    e.engine.start(done);
+    wait(&e, done, 30, |i| i.rec.lock().status == Status::Completed);
+    let dead = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let failed = add_to(&e, format!("http://127.0.0.1:{dead}/files/x.bin"), None);
+    e.engine.start(failed);
+    wait_failed(&e, failed);
+    // Lots of lines: only the last LOG_KEEP are saved.
+    let item = e.engine.0.find(failed).unwrap();
+    for part in 0..80 {
+        item.log(LogEntry::Retry { part, error: "x".into() });
+    }
+    e.engine.0.save();
+    let again = Engine::with_data_file(e.rt.handle().clone(), e.dir.join("state.json"));
+    let log = again.0.find(failed).unwrap().log_entries();
+    assert_eq!(log.len(), LOG_KEEP + 1);
+    assert_eq!(log.last().unwrap().1, LogEntry::Reopened);
+    assert_eq!(log[LOG_KEEP - 1].1, LogEntry::Retry { part: 79, error: "x".into() });
+    assert!(again.0.find(done).unwrap().log_entries().is_empty(), "finished downloads don't keep a log");
+
+    // A retry planned before closing is still planned after opening.
+    item.log(LogEntry::RetryLater { attempt: 2, max: 3, minutes: 5 });
+    e.engine.0.save();
+    let again = Engine::with_data_file(e.rt.handle().clone(), e.dir.join("state.json"));
+    let it = again.0.find(failed).unwrap();
+    let due = it.retry_at().expect("retry kept across the restart");
+    assert!((due - util::now_unix() - 300).abs() <= 3);
+    assert_eq!(it.retries.load(Relaxed), 2);
+}
+
+#[test]
+fn zip_is_unpacked_into_its_own_folder_and_never_outside_it() {
+    use std::io::Write;
+    let e = env("unzip");
+    let zip_path = e.dir.join("photos.zip");
+    {
+        let mut w = ::zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = ::zip::write::SimpleFileOptions::default().compression_method(::zip::CompressionMethod::Stored);
+        w.start_file("a.txt", opts).unwrap();
+        w.write_all(b"hello").unwrap();
+        w.start_file("sub/b.txt", opts).unwrap();
+        w.write_all(b"world").unwrap();
+        // A hostile entry: must not land next to the zip.
+        w.start_file("../escaped.txt", opts).unwrap();
+        w.write_all(b"nope").unwrap();
+        w.finish().unwrap();
+    }
+    let (folder, files) = extract_zip(&zip_path).unwrap();
+    assert_eq!(folder, e.dir.join("photos"));
+    assert_eq!(files, 2);
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(folder.join("sub").join("b.txt")).unwrap(), b"world");
+    assert!(!e.dir.join("escaped.txt").exists());
+    // Unpacking again doesn't mix into the first folder.
+    let (again, _) = extract_zip(&zip_path).unwrap();
+    assert_eq!(again, e.dir.join("photos (2)"));
+    // Not a zip: an error, and no folder left behind.
+    let bad = e.dir.join("bad.zip");
+    std::fs::write(&bad, b"not a zip").unwrap();
+    assert!(extract_zip(&bad).is_err());
+    assert!(!e.dir.join("bad").exists());
+}
+
+#[test]
+fn windows_has_an_icon_for_a_file_type() {
+    let (w, h, px) = crate::win32::file_icon(std::path::Path::new("file.txt"), true).expect("an icon for .txt");
+    assert!(w >= 16 && h >= 16 && px.len() == w * h * 4);
+    assert!(px.chunks_exact(4).any(|p| p[3] > 0), "some of it is visible");
+}
+
+/// Writes a jump list for a throwaway app ID, checks Windows accepted it, and removes it again.
+#[test]
+fn jump_list_is_accepted_by_windows() {
+    crate::win32::init_ole();
+    let id = "ByteRush.JumpListTest";
+    let tasks = [("New download".to_string(), "--new"), ("Open downloads folder".to_string(), "--open-folder")];
+    assert_eq!(crate::win32::jump_list_for(id, &tasks), Ok(()));
+    assert_eq!(crate::win32::jump_list_for(id, &[]), Ok(()));
+}

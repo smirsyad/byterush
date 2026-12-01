@@ -496,7 +496,7 @@
   "det.tab_info": "Info",
   "det.tab_parts": "Koneksi",
   "det.tab_log": "Log",
-  "det.log_empty": "Belum ada yang terjadi pada unduhan ini sejak ByteRush dibuka",
+  "det.log_empty": "Belum ada catatan untuk unduhan ini",
   "det.parts_none": "Bagian akan tampil setelah unduhan dimulai",
   "det.parts_done": "Selesai: semua bagian sudah selesai",
   "det.col_part": "Bagian",
@@ -523,5 +523,46 @@
   "log.ck_bad": "Checksum tidak cocok",
   "log.scan_clean": "Pindai virus: tidak ada ancaman",
   "log.scan_threat": "Pindai virus: ancaman ditemukan",
-  "log.scan_na": "Pindai virus: Microsoft Defender tidak tersedia"
+  "log.scan_na": "Pindai virus: Microsoft Defender tidak tersedia",
+
+  "menu.log": "Tampilkan log",
+  "menu.check_again": "Periksa file lagi",
+  "menu.copy_checksum": "Salin checksum",
+  "toast.retry_in": "Mencoba lagi dalam {n} menit",
+  "toast.file_missing": "File sudah tidak ada",
+  "toast.checking": "Memeriksa file…",
+  "toast.checksum_copied": "Checksum disalin",
+  "log.retry_later": "Mencoba lagi dalam {n} menit (percobaan {k} dari {max})",
+  "log.reopened": "ByteRush ditutup dan dibuka lagi",
+
+  "set.retry": "Coba lagi unduhan yang gagal",
+  "set.retry_sub": "Jika galat server menghentikan unduhan, coba lagi setelah 2, 5, dan 10 menit (hingga {n} kali)",
+  "q.limit": "Batas kecepatan",
+  "q.limit_tip": "Dibagi oleh semua unduhan antrean ini yang sedang berjalan",
+
+  "tb.clear_tip": "Hapus {n} unduhan selesai dari daftar. File tetap ada di disk.",
+
+  "sel.count": "{n} dipilih",
+  "sel.count_size": "{n} dipilih · {size}",
+
+  "det.part_a11y": "Bagian {n}, {from} sampai {to}, {pct}%, {state}",
+
+  "grp.today": "Hari ini",
+  "grp.yesterday": "Kemarin",
+  "grp.week": "Awal minggu ini",
+  "grp.earlier": "Lebih lama",
+  "grp.a11y_open": "{name}, {n} unduhan, ditampilkan",
+  "grp.a11y_folded": "{name}, {n} unduhan, dilipat",
+
+  "set.extract": "Ekstrak file zip",
+  "set.extract_sub": "Unduhan .zip yang selesai diekstrak ke folder dengan nama yang sama (file zip tetap disimpan)",
+  "toast.extracted": "{name} diekstrak ({n} file)",
+  "toast.extract_failed": "Tidak dapat mengekstrak {name}: {error}",
+  "log.extracted": "{n} file diekstrak ke {folder}",
+  "log.extract_failed": "Tidak dapat mengekstrak: {error}",
+  "log.extract_skipped": "Tidak diekstrak: checksum tidak cocok",
+
+  "jump.new": "Unduhan baru",
+  "jump.paste": "Unduh tautan yang disalin",
+  "jump.folder": "Buka folder unduhan"
 }

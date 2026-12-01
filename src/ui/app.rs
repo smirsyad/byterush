@@ -67,6 +67,12 @@ pub(crate) enum Action {
     StartQueue(u64),
     StopQueue(u64),
     ToggleDetails,
+    /// Select it and open the details panel on its Log tab.
+    ShowLog(u64),
+    /// Hash a finished download again against its checksum.
+    CheckAgain(u64),
+    /// Copy its expected checksum.
+    CopyChecksum(u64),
 }
 
 pub struct App {
@@ -98,6 +104,14 @@ pub struct App {
     pub(crate) col_override: Option<Vec<ColumnPref>>,
     /// A finished row being dragged out of the window (handled after the list is drawn).
     pub(crate) drag_out: Option<u64>,
+    /// Windows' icons for finished files.
+    pub(crate) file_icons: super::icons::FileIcons,
+    /// Where finished zips were unpacked this session (for the notification's button).
+    extracted: HashMap<u64, std::path::PathBuf>,
+    /// Jump-list tasks and taskbar preview buttons, handed over from the window procedure.
+    commands: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    /// The language the jump list was last written in.
+    jump_lang: Option<Language>,
     close_dialog: Option<CloseDialog>,
     tray: Option<Tray>,
     tray_lang: Option<Language>,
@@ -178,6 +192,7 @@ impl App {
         crate::win32::init_ole();
         setup_style(&cc.egui_ctx);
         let settings = engine.settings();
+        let details_tab = settings.details_tab.min(2);
         // The window handle lets the app check "minimized" and hide/show itself for the tray.
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -219,6 +234,20 @@ impl App {
             let engine = engine.clone();
             crate::win32::on_session_end(move || super::tray::quit_now(&engine));
         }
+        // Jump-list tasks (also one this copy was started with) and the taskbar preview buttons.
+        let commands = std::sync::Arc::new(std::sync::Mutex::new(crate::cli_command().into_iter().collect::<Vec<u32>>()));
+        {
+            let (commands, engine, ctx) = (commands.clone(), engine.clone(), cc.egui_ctx.clone());
+            crate::win32::on_command(move |c| {
+                use crate::win32::command;
+                match c {
+                    command::PAUSE_ALL => engine.pause_all(),
+                    command::RESUME_ALL => engine.resume_all(),
+                    _ => commands.lock().unwrap().push(c),
+                }
+                ctx.request_repaint();
+            });
+        }
         let dwm_round = crate::win32::round_corners();
         let mut tray_start_pending = false;
         if start_in_tray {
@@ -255,6 +284,10 @@ impl App {
             refresh_dialog: None,
             col_override: None,
             drag_out: None,
+            file_icons: super::icons::FileIcons::new(&cc.egui_ctx),
+            extracted: HashMap::new(),
+            commands,
+            jump_lang: None,
             close_dialog: None,
             tray,
             tray_lang: Some(i18n::current()),
@@ -262,7 +295,7 @@ impl App {
             toasts: Toasts::default(),
             details_open: true,
             details_id: None,
-            details_tab: 0,
+            details_tab,
             pal: None,
             applied_pal: None,
             japanese_fonts: None,
@@ -339,6 +372,20 @@ impl App {
                 t.relabel();
             }
             self.tray_lang = Some(i18n::current());
+        }
+        // The taskbar's right-click menu, in the interface language. Not for a test copy: the
+        // list belongs to the installed app's ID.
+        if self.jump_lang != Some(i18n::current()) && !crate::engine::isolated() {
+            let tasks = [
+                (tr("jump.new").to_string(), "--new"),
+                (tr("jump.paste").to_string(), "--paste"),
+                (tr("jump.folder").to_string(), "--open-folder"),
+            ];
+            std::thread::spawn(move || {
+                crate::win32::init_ole();
+                crate::win32::set_jump_list(&tasks);
+            });
+            self.jump_lang = Some(i18n::current());
         }
     }
 
@@ -542,15 +589,29 @@ impl App {
                     let actions = vec![(label.into(), ToastAction::OpenUpdate)];
                     self.toasts.push_with(trf("upd.toast", &[("v", &version)]), ToastKind::Info, now, actions);
                 }
-                Event::Failed { name, error } => {
+                Event::Failed { id, name, error, retry_minutes } => {
                     if self.settings.notify {
                         let msg = trf("toast.failed", &[("name", &name), ("error", &error)]);
-                        self.toasts.push(msg, ToastKind::Error, now);
+                        let actions = vec![(tr("menu.log").to_string(), ToastAction::ShowLog(id))];
+                        self.toasts.push_with(msg, ToastKind::Error, now, actions);
+                        if let Some(m) = retry_minutes {
+                            self.toasts.set_detail(trf("toast.retry_in", &[("n", &m)]));
+                        }
                     }
                     if desktop {
                         crate::notify::show(tr("notif.failed").into(), format!("{name}
 {error}"));
                     }
+                }
+                Event::Extracted { id, name, folder, files } => {
+                    if self.settings.notify {
+                        let actions = vec![(tr("menu.folder").to_string(), ToastAction::OpenExtracted(id))];
+                        self.toasts.push_with(trf("toast.extracted", &[("name", &name), ("n", &files)]), ToastKind::Success, now, actions);
+                    }
+                    self.extracted.insert(id, folder);
+                }
+                Event::ExtractFailed { name, error } => {
+                    self.toasts.push(trf("toast.extract_failed", &[("name", &name), ("error", &error)]), ToastKind::Error, now);
                 }
                 Event::QueueFinished(name) => {
                     if self.settings.celebrate {
@@ -568,14 +629,19 @@ impl App {
                 Event::SchedulerStopped(name) => {
                     self.toasts.push(trf("toast.sched_stopped", &[("name", &name)]), ToastKind::Info, now)
                 }
-                Event::AddRequest { urls, name, headers, checksum } => {
+                Event::AddRequest { urls, name, headers, checksum, checksums } => {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                     let fresh = !self.add_dialog.as_ref().is_some_and(|d| d.open);
                     self.open_add(urls.join("\n"), name, headers);
-                    // The page's checksum belongs to this one link, so only a new dialog takes it.
-                    if let (true, Some(hash), Some(d)) = (fresh, checksum, self.add_dialog.as_mut()) {
-                        d.set_found_checksum(hash, crate::model::ChecksumSource::Page);
+                    // The page's checksums belong to these links, so only a new dialog takes them.
+                    if let (true, Some(d)) = (fresh, self.add_dialog.as_mut()) {
+                        if let Some(hash) = checksum {
+                            d.set_found_checksum(hash, crate::model::ChecksumSource::Page);
+                        }
+                        if !checksums.is_empty() {
+                            d.set_page_checksums(checksums);
+                        }
                     }
                 }
             }
@@ -912,6 +978,7 @@ impl App {
                     let single = req.urls.len() == 1;
                     let count = req.urls.len();
                     for url in req.urls {
+                        let page_ck = req.page_checksums.get(&url).cloned();
                         let file_name = if single { req.name.clone() } else { None };
                         // Sorting by type: each link goes into its own type's folder.
                         let save_dir = match &req.sort {
@@ -929,8 +996,12 @@ impl App {
                             start: req.start,
                             size_hint: if single { req.size } else { None },
                             resumable_hint: single && req.resumable,
-                            checksum: if single { req.checksum.clone() } else { None },
-                            checksum_source: if single { req.checksum_source.clone() } else { None },
+                            checksum: if single { req.checksum.clone() } else { page_ck.clone() },
+                            checksum_source: if single {
+                                req.checksum_source.clone()
+                            } else {
+                                page_ck.is_some().then_some(crate::model::ChecksumSource::Page)
+                            },
                             find_checksum: req.find_checksum,
                             overwrite: req.overwrite,
                             headers: req.headers.clone(),
@@ -969,6 +1040,34 @@ impl App {
                 Action::StartQueue(q) => self.engine.start_queue(q),
                 Action::StopQueue(q) => self.engine.stop_queue(q),
                 Action::ToggleDetails => self.details_open = !self.details_open,
+                Action::ShowLog(id) => {
+                    if !cache.visible_ids.contains(&id) {
+                        self.filter = Filter::All;
+                        self.search.clear();
+                    }
+                    self.selected.clear();
+                    self.selected.insert(id);
+                    self.anchor = Some(id);
+                    self.cursor = Some(id);
+                    self.scroll_to = Some(id);
+                    self.details_open = true;
+                    self.set_details_tab(2);
+                }
+                Action::CheckAgain(id) => {
+                    let exists = self.engine.file_path(id).is_some_and(|p| p.exists());
+                    if !exists {
+                        self.toasts.push(tr("toast.file_missing"), ToastKind::Error, now);
+                    } else if self.engine.verify_again(id) {
+                        self.toasts.push(tr("toast.checking"), ToastKind::Info, now);
+                    }
+                }
+                Action::CopyChecksum(id) => {
+                    if let Some(hash) = find(id).and_then(|r| r.rec.checksum.clone()) {
+                        crate::dropzone::ignore_clipboard(&hash);
+                        ctx.copy_text(hash);
+                        self.toasts.push(tr("toast.checksum_copied"), ToastKind::Info, now);
+                    }
+                }
             }
         }
     }
@@ -1200,10 +1299,38 @@ impl eframe::App for App {
         // The row cache is moved out for the frame so panels can borrow it alongside `self`.
         let mut cache = std::mem::take(&mut self.cache);
         crate::perf::time("ui.snapshot", || cache.refresh(&self.engine, &self.queues));
+        // Taskbar preview buttons: Pause all / Resume all, enabled when they'd do something.
+        crate::win32::set_thumb_buttons(
+            cache.counts.active > 0,
+            cache.counts.unfinished > cache.counts.active,
+            (tr("tray.pause_all"), tr("tray.resume_all")),
+            i18n::current() as u64,
+        );
+        let pending: Vec<u32> = std::mem::take(&mut *self.commands.lock().unwrap());
+        for c in pending {
+            use crate::win32::command;
+            match c {
+                command::NEW => self.actions.push(Action::OpenAdd),
+                command::PASTE => {
+                    let text = crate::win32::clipboard_text().unwrap_or_default();
+                    if text.contains("http://") || text.contains("https://") {
+                        self.open_add(text, None, Headers::new());
+                    } else {
+                        self.actions.push(Action::OpenAdd);
+                    }
+                }
+                command::OPEN_FOLDER => {
+                    let dir = self.settings.download_dir.clone();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = open::that_detached(dir);
+                }
+                _ => {}
+            }
+        }
         if cache.rebuilt {
             crate::perf::time("ui.track_seen", || self.track_seen(&cache, now));
         }
-        crate::perf::time("ui.view", || cache.update_view(self.filter, &self.search, self.sort, now));
+        crate::perf::time("ui.view", || cache.update_view(self.filter, &self.search, self.sort, self.settings.collapsed_groups, now));
         self.finish_removals(now);
         self.shortcuts(ctx, &cache);
 
@@ -1256,6 +1383,12 @@ impl eframe::App for App {
                 }
                 ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
                 ToastAction::Restart(id) => self.actions.push(Action::Restart(vec![id])),
+                ToastAction::ShowLog(id) => self.actions.push(Action::ShowLog(id)),
+                ToastAction::OpenExtracted(id) => {
+                    if let Some(folder) = self.extracted.get(&id) {
+                        let _ = open::that_detached(folder);
+                    }
+                }
                 ToastAction::AskDelete(id) => self.actions.push(Action::AskDelete(vec![id], true)),
                 ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
                 ToastAction::ShowCompleted => {

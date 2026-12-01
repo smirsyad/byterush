@@ -17,6 +17,8 @@ const ROW_H: f32 = 52.0;
 /// Row height with Settings → Appearance → Compact list.
 const ROW_H_COMPACT: f32 = 38.0;
 const HEADER_H: f32 = 30.0;
+/// A date group's heading in the list (Today, Yesterday…).
+const GROUP_H: f32 = 30.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Col {
@@ -96,16 +98,17 @@ impl App {
         let prefs = self.col_override.clone().unwrap_or_else(|| column_prefs(&self.settings.columns));
         let cols = columns(&ctx, ui.available_width(), &prefs);
         let row_h = if self.settings.compact_rows { ROW_H_COMPACT } else { ROW_H };
-        if self.filter == Filter::Completed && !cache.visible.is_empty() {
-            self.finished_bar(ui, pal, cache);
-        }
+        self.file_icons.poll(&ctx);
         self.header(ui, pal, &cols, &prefs);
 
         let n = cache.visible.len();
-        if n == 0 {
+        let any_grouped = cache.groups.as_ref().is_some_and(|g| g.counts.iter().any(|c| *c > 0));
+        if n == 0 && !any_grouped {
             self.empty_state(ui, pal, now);
             return;
         }
+        let list_rect = ui.available_rect_before_wrap();
+        let bar_t = anim::ease_in_out(anim::bool_anim(&ctx, Id::new("selbar"), self.selected.len() >= 2, 10.0));
 
         ScrollArea::vertical()
             .drag_to_scroll(false)
@@ -117,14 +120,48 @@ impl App {
                 let heights: Option<Vec<f32>> = (!self.removing.is_empty()).then(|| {
                     cache.visible.iter().map(|&i| row_h * (1.0 - self.removal_t(cache.rows[i].id, now))).collect()
                 });
-                let total = heights.as_ref().map_or(n as f32 * row_h, |h| h.iter().sum()) + 12.0;
+                let h_of = |k: usize| heights.as_ref().map_or(row_h, |h| h[k]);
+                // Sorted by date added: each row's place, with the group headings between them.
+                let mut group_heads: Vec<(f32, u8, usize)> = Vec::new();
+                let ys: Option<Vec<f32>> = cache.groups.as_ref().map(|g| {
+                    let order: [u8; 4] = if self.sort.1 { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
+                    let mut ys = Vec::with_capacity(n);
+                    let (mut y, mut k) = (0.0, 0);
+                    for grp in order {
+                        if g.counts[grp as usize] == 0 {
+                            continue;
+                        }
+                        group_heads.push((y, grp, g.counts[grp as usize]));
+                        y += GROUP_H;
+                        while k < n && g.of_visible[k] == grp {
+                            ys.push(y);
+                            y += h_of(k);
+                            k += 1;
+                        }
+                    }
+                    while k < n {
+                        ys.push(y);
+                        y += h_of(k);
+                        k += 1;
+                    }
+                    ys
+                });
+                let content_h = match (&ys, &heights) {
+                    (Some(ys), _) if n > 0 => ys[n - 1] + h_of(n - 1),
+                    (Some(_), _) => group_heads.len() as f32 * GROUP_H,
+                    (None, Some(h)) => h.iter().sum(),
+                    (None, None) => n as f32 * row_h,
+                };
+                // Room for the selection bar, so it never covers the last row.
+                let total = content_h + 12.0 + 64.0 * bar_t;
                 let (area, bg) = ui.allocate_exact_size(vec2(width, total), Sense::CLICK);
                 if bg.clicked() {
                     self.selected.clear();
                 }
                 if let Some(target) = self.scroll_to.take() {
                     if let Some(k) = cache.visible_ids.iter().position(|id| *id == target) {
-                        let row = Rect::from_min_size(area.min + vec2(0.0, k as f32 * row_h), vec2(width, row_h));
+                        let y = ys.as_ref().map_or(k as f32 * row_h, |ys| ys[k]);
+                        let row = Rect::from_min_size(area.min + vec2(0.0, y), vec2(width, row_h));
                         ui.scroll_to_rect(row, None);
                     }
                 }
@@ -145,15 +182,23 @@ impl App {
                         app.finish_flourish(ui, pal, row.id, rect, now);
                     }
                 };
-                match &heights {
-                    None => {
+                match (&ys, &heights) {
+                    (Some(ys), _) => {
+                        // Binary search for the rows near the screen, even with 10 000 of them.
+                        let first = ys.partition_point(|y| *y + row_h < lo);
+                        let last = ys.partition_point(|y| *y <= hi);
+                        for k in first..last {
+                            draw(k, ys[k], h_of(k), self, ui);
+                        }
+                    }
+                    (None, None) => {
                         let first = ((lo / row_h).floor().max(0.0) as usize).min(n);
                         let last = ((hi / row_h).ceil().max(0.0) as usize).min(n);
                         for k in first..last {
                             draw(k, k as f32 * row_h, row_h, self, ui);
                         }
                     }
-                    Some(h) => {
+                    (None, Some(h)) => {
                         let mut y = 0.0;
                         for k in 0..n {
                             if y + h[k] >= lo && y <= hi {
@@ -163,10 +208,114 @@ impl App {
                         }
                     }
                 }
+                for (y, grp, count) in group_heads {
+                    let rect = Rect::from_min_size(area.min + vec2(0.0, y), vec2(width, GROUP_H));
+                    if clip.intersects(rect) {
+                        self.group_heading(ui, pal, rect, grp, count);
+                    }
+                }
             });
+        if bar_t > 0.01 {
+            self.selection_bar(ui, pal, cache, list_rect, bar_t);
+        }
         // A finished row was dragged: hand its file to Windows' drag and drop.
         if let Some(id) = self.drag_out.take() {
             self.start_drag_out(id, cache);
+        }
+    }
+
+    /// A date group's heading: click to fold it away or back.
+    fn group_heading(&mut self, ui: &mut Ui, pal: &Palette, rect: Rect, grp: u8, count: usize) {
+        let id = Id::new(("group_head", grp));
+        let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let folded = self.settings.collapsed_groups & (1 << grp) != 0;
+        let label = tr(crate::ui::rows::GROUP_KEYS[grp as usize]);
+        let spoken = trf(if folded { "grp.a11y_folded" } else { "grp.a11y_open" }, &[("name", &label), ("n", &count)]);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &spoken));
+        let ctx = ui.ctx();
+        let hover = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 16.0);
+        let open = anim::ease_in_out(anim::bool_anim(ctx, id.with("o"), !folded, 12.0));
+        let p = ui.painter();
+        p.rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, fade(pal.row_hover, hover));
+        // A chevron that turns from ▸ to ▾.
+        let c = pos2(rect.left() + 22.0, rect.center().y);
+        let a = open * std::f32::consts::FRAC_PI_2;
+        let rot = |x: f32, y: f32| c + vec2(x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+        let col = lerp_color(pal.text_faint, pal.text_dim, hover);
+        p.add(Shape::line(vec![rot(-2.0, -4.0), rot(2.0, 0.0), rot(-2.0, 4.0)], Stroke::new(1.5f32, col)));
+        let lr = paint_text(p, pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, label, 12.5, lerp_color(pal.text_dim, pal.text, hover), 200.0);
+        paint_text(p, pos2(lr.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, &count.to_string(), 12.0, pal.text_faint, 80.0);
+        p.hline((lr.right() + 34.0)..=(rect.right() - 16.0), rect.center().y, Stroke::new(1.0f32, fade(pal.border, 0.7)));
+        if resp.clicked() {
+            let mut s = self.settings.clone();
+            s.collapsed_groups ^= 1 << grp;
+            self.engine.update_settings(s.clone());
+            self.settings = s;
+        }
+    }
+
+    /// Several rows selected: a bar floats up from the bottom of the list with their count and
+    /// size, and what can be done to all of them.
+    fn selection_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache, list: Rect, t: f32) {
+        let rows: Vec<&RowData> = self.selected.iter().filter_map(|id| cache.row(*id)).collect();
+        let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
+        let id = Id::new("selbar_text");
+        // While it slides away the selection may already be gone: keep showing what it said.
+        let label = if rows.len() >= 2 {
+            let size: u64 = rows.iter().filter_map(|r| r.rec.total_size).sum();
+            let text = if size > 0 {
+                trf("sel.count_size", &[("n", &rows.len()), ("size", &util::format_size(size))])
+            } else {
+                trf("sel.count", &[("n", &rows.len())])
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
+            text
+        } else {
+            ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_default()
+        };
+        let can_resume = rows.iter().any(|r| !r.running && r.rec.status != Status::Completed);
+        let can_pause = rows.iter().any(|r| r.running);
+        let w = 470.0f32.min(list.width() - 32.0);
+        let rect = Rect::from_center_size(
+            pos2(list.center().x, list.bottom() - 34.0 + (1.0 - t) * 60.0),
+            vec2(w, 46.0),
+        );
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect.translate(vec2(0.0, 4.0)), 14.0, fade(pal.shadow, 0.3 * t));
+        painter.rect_filled(rect, 12.0, fade(pal.surface2, t));
+        painter.rect_stroke(rect, 12.0, Stroke::new(1.0f32, fade(pal.border, t)), StrokeKind::Inside);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(14.0, 4.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.multiply_opacity(t);
+        if t < 0.99 {
+            child.disable();
+        }
+        child.label(RichText::new(&label).size(13.5).color(pal.text));
+        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, pal, Id::new("sel_delete"), Icon::Trash, tr("tb.delete_tip"), !ids.is_empty(), false).clicked() {
+                self.actions.push(Action::Remove(ids.clone()));
+            }
+            let queues = self.queues.clone();
+            ui.menu_button(RichText::new(format!("☰  {}", tr("menu.move"))).size(13.0), |ui| {
+                for q in &queues {
+                    if ui.button(q.display_name()).clicked() {
+                        self.actions.push(Action::MoveToQueue(ids.clone(), q.id));
+                        ui.close_menu();
+                    }
+                }
+            });
+            if widgets::icon_button(ui, pal, Id::new("sel_pause"), Icon::Pause, tr("tb.pause_tip"), can_pause, false).clicked() {
+                self.actions.push(Action::Pause(ids.clone()));
+            }
+            if widgets::icon_button(ui, pal, Id::new("sel_resume"), Icon::Play, tr("tb.resume_tip"), can_resume, false).clicked() {
+                self.actions.push(Action::Start(ids.clone()));
+            }
+        });
+        if t < 1.0 {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -387,18 +536,27 @@ impl App {
                     let ccol = theme::category_color(cat);
                     let ic = pos2(x(c) + 18.0, cy);
                     let grow = 1.0 + hover * 0.06;
-                    widgets::icon_disc(&painter, ic, if compact { 12.0 } else { 16.0 } * grow, cat.icon(), ccol, alpha);
+                    // Finished files show Windows' own icon for them; the rest their category.
+                    let own = (row.rec.status == Status::Completed).then(|| self.file_icons.get(&row.rec)).flatten();
+                    match own {
+                        Some(tex) => {
+                            let s = if compact { 22.0 } else { 30.0 } * grow;
+                            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                            painter.image(tex, Rect::from_center_size(ic, vec2(s, s)), uv, egui::Color32::WHITE.gamma_multiply(alpha));
+                        }
+                        None => widgets::icon_disc(&painter, ic, if compact { 12.0 } else { 16.0 } * grow, cat.icon(), ccol, alpha),
+                    }
                     let tx = x(c) + 44.0;
                     if compact {
                         // One line: the name (a failure shows in the status column).
-                        let nr = paint_text(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 66.0);
+                        let nr = widgets::paint_text_marked(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 66.0, &self.search, fade(pal.accent, alpha));
                         if let (Status::Completed, Some(ok)) = (&row.rec.status, row.rec.checksum_ok) {
                             let col = fade(if ok { pal.success } else { pal.danger }, alpha);
                             widgets::paint_mark(&painter, pos2(nr.right() + 10.0, cy + 0.5), 9.0, ok, col);
                         }
                         continue;
                     }
-                    paint_text(&painter, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &row.rec.file_name, 14.0, text, c.w - 52.0);
+                    widgets::paint_text_marked(&painter, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &row.rec.file_name, 14.0, text, c.w - 52.0, &self.search, fade(pal.accent, alpha));
                     let (sub, sub_col) = match &row.rec.status {
                         Status::Failed(e) => (e.clone(), fade(pal.danger, alpha)),
                         Status::Completed if row.rec.checksum_ok == Some(false) => (tr("list.ck_bad").to_string(), fade(pal.danger, alpha)),
@@ -656,6 +814,10 @@ impl App {
             self.actions.push(Action::OpenFolder(row.id));
             ui.close_menu();
         }
+        if item(ui, true, "📋", tr("menu.log"), "") {
+            self.actions.push(Action::ShowLog(row.id));
+            ui.close_menu();
+        }
         ui.separator();
         if running {
             if item(ui, true, "⏸", tr("menu.pause"), "Space") {
@@ -708,6 +870,15 @@ impl App {
             self.actions.push(Action::CopyLink(ids.clone()));
             ui.close_menu();
         }
+        let has_ck = row.rec.checksum.is_some();
+        if item(ui, completed && has_ck && !row.rec.checksum_checking, "✔", tr("menu.check_again"), "") {
+            self.actions.push(Action::CheckAgain(row.id));
+            ui.close_menu();
+        }
+        if item(ui, has_ck, "#", tr("menu.copy_checksum"), "") {
+            self.actions.push(Action::CopyChecksum(row.id));
+            ui.close_menu();
+        }
         ui.separator();
         if item(ui, true, "✖", tr("menu.remove"), "Del") {
             self.actions.push(Action::Remove(ids.clone()));
@@ -724,24 +895,6 @@ impl App {
             self.actions.push(Action::ShowShortcuts);
             ui.close_menu();
         }
-    }
-
-    /// Above the Completed view: how many there are, and a button to clear them from the list
-    /// (files stay; Undo on the notification).
-    fn finished_bar(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
-        let n = cache.visible.len();
-        ui.horizontal(|ui| {
-            ui.set_height(44.0);
-            ui.add_space(12.0);
-            let text = if n == 1 { tr("list.finished_one").to_string() } else { trf("list.finished_n", &[("n", &n)]) };
-            ui.label(RichText::new(text).size(14.0).color(pal.text_dim));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if widgets::button(ui, pal, tr("list.clear"), Kind::Secondary, true).clicked() {
-                    self.actions.push(Action::Remove(cache.visible_ids.to_vec()));
-                }
-            });
-        });
     }
 
     /// First run, while the list is empty: a short, optional setup checklist.

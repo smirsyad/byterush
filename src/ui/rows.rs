@@ -169,11 +169,35 @@ pub(crate) struct RowCache {
     pub counts: Counts,
     pub total_speed: f64,
     pub any_running: bool,
-    view_key: Option<(u64, Filter, String, SortKey, bool)>,
+    view_key: Option<(u64, Filter, String, SortKey, bool, u8, i32)>,
     view_live_rev: u64,
     view_live_at: f64,
     pub visible: Vec<usize>,
     pub visible_ids: Vec<u64>,
+    /// While sorted by date added: each visible row's date group, and how many rows each group
+    /// has (folded groups included).
+    pub groups: Option<Groups>,
+}
+
+#[derive(Default)]
+pub(crate) struct Groups {
+    pub of_visible: Vec<u8>,
+    pub counts: [usize; GROUP_COUNT],
+}
+
+pub(crate) const GROUP_COUNT: usize = 4;
+pub(crate) const GROUP_KEYS: [&str; GROUP_COUNT] = ["grp.today", "grp.yesterday", "grp.week", "grp.earlier"];
+
+/// Which date group a download added at `ts` falls in: 0 today, 1 yesterday, 2 the 5 days
+/// before, 3 earlier.
+pub(crate) fn date_group(ts: i64, today: chrono::NaiveDate) -> u8 {
+    let Some(d) = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local).date_naive()) else { return 3 };
+    match (today - d).num_days() {
+        i64::MIN..=0 => 0,
+        1 => 1,
+        2..=6 => 2,
+        _ => 3,
+    }
 }
 
 impl RowCache {
@@ -301,8 +325,10 @@ impl RowCache {
 
     /// Recomputes the filtered, sorted view only when its inputs changed. Live sort keys
     /// (progress, speed) re-sort at most four times a second so rows don't jitter.
-    pub fn update_view(&mut self, filter: Filter, search: &str, sort: (SortKey, bool), now: f64) {
-        let key = (self.rev, filter, search.trim().to_lowercase(), sort.0, sort.1);
+    pub fn update_view(&mut self, filter: Filter, search: &str, sort: (SortKey, bool), collapsed: u8, now: f64) {
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        let key = (self.rev, filter, search.trim().to_lowercase(), sort.0, sort.1, collapsed, today.num_days_from_ce());
         let live_sort = matches!(sort.0, SortKey::Progress | SortKey::Speed);
         let live_stale = live_sort && self.view_live_rev != self.live_rev && now - self.view_live_at > 0.25;
         if self.view_key.as_ref() == Some(&key) && !live_stale {
@@ -333,6 +359,23 @@ impl RowCache {
             } else {
                 o.reverse()
             }
+        });
+        // Sorted by date added: headers for Today, Yesterday… and folded groups left out.
+        self.groups = (sort_key == SortKey::Added).then(|| {
+            let mut g = Groups::default();
+            let of: Vec<u8> = visible.iter().map(|&i| date_group(rows[i].rec.added_at, today)).collect();
+            for &x in &of {
+                g.counts[x as usize] += 1;
+            }
+            let mut kept = Vec::with_capacity(visible.len());
+            for (k, &i) in visible.iter().enumerate() {
+                if collapsed & (1 << of[k]) == 0 {
+                    kept.push(i);
+                    g.of_visible.push(of[k]);
+                }
+            }
+            visible = kept;
+            g
         });
         self.visible_ids = visible.iter().map(|&i| rows[i].id).collect();
         self.visible = visible;

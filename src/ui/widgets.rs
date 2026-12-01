@@ -52,6 +52,59 @@ pub fn paint_text(
     rect
 }
 
+/// Gives painted text a name for screen readers: an invisible label over `rect`.
+pub fn a11y_label(ui: &Ui, rect: Rect, id: Id, text: impl Into<String>) {
+    let text = text.into();
+    ui.interact(rect, id, Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+}
+
+/// Where `query` occurs in `text`, ignoring case (byte range into `text`). None for an empty
+/// query, no match, or text whose lowercase form doesn't line up byte for byte.
+pub fn find_ignore_case(text: &str, query: &str) -> Option<(usize, usize)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return None;
+    }
+    let a = lower.find(&q)?;
+    let b = a + q.len();
+    (text.is_char_boundary(a) && text.is_char_boundary(b)).then_some((a, b))
+}
+
+/// `paint_text` with the part matching `query` highlighted (search results).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_text_marked(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    max_w: f32,
+    query: &str,
+    mark: Color32,
+) -> Rect {
+    let Some((a, b)) = find_ignore_case(text, query) else {
+        return paint_text(painter, pos, align, text, size, color, max_w);
+    };
+    let font = FontId::proportional(size);
+    let plain = TextFormat::simple(font.clone(), color);
+    let marked = TextFormat { font_id: font, color: mark, background: mark.gamma_multiply(0.2), ..Default::default() };
+    let mut job = LayoutJob::default();
+    job.append(&text[..a], 0.0, plain.clone());
+    job.append(&text[a..b], 0.0, marked);
+    job.append(&text[b..], 0.0, plain);
+    job.wrap = TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    rect
+}
+
 // ---------------------------------------------------------------------------
 // Buttons
 // ---------------------------------------------------------------------------
@@ -727,6 +780,8 @@ pub enum Icon {
     OpenFile,
     Folder,
     Remove,
+    /// Clear the list (lines with a cross).
+    ClearList,
 }
 
 /// Draws `icon` centred on `c` inside a `size`-pixel box.
@@ -846,6 +901,16 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
             let s = if icon == Icon::Close { thin } else { line };
             p.line_segment([rot(-0.5, -0.5, a, 0.0, 0.0), rot(0.5, 0.5, a, 0.0, 0.0)], s);
             p.line_segment([rot(0.5, -0.5, a, 0.0, 0.0), rot(-0.5, 0.5, a, 0.0, 0.0)], s);
+        }
+        Icon::ClearList => {
+            // The list's lines; the cross turns a quarter, landing on itself.
+            p.line_segment([pt(-0.9, -0.65), pt(0.9, -0.65)], line);
+            p.line_segment([pt(-0.9, -0.05), pt(0.9, -0.05)], line);
+            p.line_segment([pt(-0.9, 0.55), pt(0.0, 0.55)], line);
+            let a = k * std::f32::consts::FRAC_PI_2;
+            let (cx, cy, r) = (0.6, 0.55, 0.3);
+            p.line_segment([rot(cx - r, cy - r, a, cx, cy), rot(cx + r, cy + r, a, cx, cy)], line);
+            p.line_segment([rot(cx + r, cy - r, a, cx, cy), rot(cx - r, cy + r, a, cx, cy)], line);
         }
         Icon::Maximize => {
             let e = 0.5 + 0.1 * k;

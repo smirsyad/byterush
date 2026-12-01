@@ -51,7 +51,7 @@ Rebuild the images with `scripts\render-store-assets.ps1` and the packages with 
 | `contextMenus` | Adds “Download link with ByteRush”, “Download media with ByteRush” and “Download all links on this page…” to the right-click menu. |
 | `storage` | Saves the extension’s settings (app port, capture on/off, file types, size threshold, excluded sites, cookie sharing) on the user’s device. |
 | `cookies` | Reads the cookies of the site a download comes from, only for that single link, so downloads that require the user’s login work in the app. Sent only to the local app; can be turned off in the options. |
-| `scripting` | When the user chooses “Download all links on this page…”, reads the link addresses on that page so they can be sent to the app. When a single link is sent, looks on its page for the checksum shown for that file, so the app can check the download; only that checksum is sent, to the local app. Runs only on those user actions. |
+| `scripting` | When the user chooses “Download all links on this page…”, reads the link addresses on that page so they can be sent to the app. When links are sent, looks on their page for the checksum shown for each file, so the app can check the downloads; only those checksums are sent, to the local app. Runs only on those user actions. |
 | `notifications` | Tells the user when the ByteRush app isn’t running or a link couldn’t be sent. |
 | Host permission `<all_urls>` | Needed to read cookies for, and collect links from, whatever site the user downloads from (unknown in advance), and to reach the local app at `http://127.0.0.1`. |
 | Remote code | No. All code ships in the package; nothing is downloaded or evaluated at runtime. |

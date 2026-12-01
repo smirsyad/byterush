@@ -174,6 +174,13 @@ impl App {
                 self.actions.push(if q.active { Action::StopQueue(q.id) } else { Action::StartQueue(q.id) });
             }
         }
+        // In the Completed view: clear it (files stay; Undo on the notification).
+        if self.filter == Filter::Completed && !cache.visible.is_empty() {
+            let tip = trf("tb.clear_tip", &[("n", &cache.visible.len())]);
+            if icon_button(ui, pal, Id::new("tb_clear"), Icon::ClearList, &tip, true, false).clicked() {
+                self.actions.push(Action::Remove(cache.visible_ids.to_vec()));
+            }
+        }
     }
 
     fn search_box(&mut self, ui: &mut Ui, pal: &Palette) {
