@@ -13,6 +13,21 @@ use egui::{
 };
 use std::collections::VecDeque;
 
+/// A small vector check mark (`ok`) or cross centred on `c`, `s` wide. Drawn instead of a ✔/✖
+/// glyph, which comes from a fallback font with a taller line and nudges nearby text off its
+/// baseline.
+pub fn paint_mark(painter: &Painter, c: Pos2, s: f32, ok: bool, color: Color32) {
+    let stroke = Stroke::new((s * 0.17).max(1.4), color);
+    if ok {
+        let pts = vec![c + vec2(-0.42 * s, 0.02 * s), c + vec2(-0.12 * s, 0.3 * s), c + vec2(0.42 * s, -0.3 * s)];
+        painter.add(Shape::line(pts, stroke));
+    } else {
+        let d = 0.3 * s;
+        painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+        painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
+    }
+}
+
 /// Paints single-line text, truncated with an ellipsis at `max_w`. Returns the text rect.
 pub fn paint_text(
     painter: &Painter,
@@ -78,6 +93,8 @@ pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool)
     let size = vec2(width + 30.0, 34.0);
     let (rect, resp) =
         ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    // Screen readers (Narrator, NVDA) get the button's name.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
     let ctx = ui.ctx();
     let hover = anim::bool_anim(ctx, resp.id.with("h"), enabled && resp.hovered(), 16.0);
     let press = anim::bool_anim(ctx, resp.id.with("p"), enabled && resp.is_pointer_button_down_on(), 30.0);
@@ -180,6 +197,8 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected:
     for (i, opt) in options.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + i as f32 * seg_w, rect.top()), vec2(seg_w, h));
         let resp = ui.interact(r, id.with(i), Sense::click());
+        let is_sel = *selected == i;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, is_sel, *opt));
         if resp.has_focus() {
             focus_ring(ui.painter(), r.shrink(2.0), 7.0, pal);
         }
@@ -206,6 +225,7 @@ pub fn chip(ui: &mut Ui, pal: &Palette, id: Id, text: &str, selected: bool) -> R
     let w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), pal.text).size().x + 24.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w.max(44.0), 28.0), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, selected, text));
     let ctx = ui.ctx();
     let s = anim::bool_anim(ctx, id.with("s"), selected, 14.0);
     let h = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 16.0);
@@ -847,6 +867,7 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
 pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, enabled: bool, on: bool) -> Response {
     let (_, rect) = ui.allocate_space(vec2(34.0, 34.0));
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
     let ctx = ui.ctx();
     let hover = anim::bool_anim(ctx, id.with("h"), enabled && resp.hovered(), 18.0);
     let press = anim::bool_anim(ctx, id.with("p"), enabled && resp.is_pointer_button_down_on(), 30.0);

@@ -4,6 +4,7 @@
 //! only reads shared state.
 
 use crate::model::*;
+use crate::checksum;
 use crate::util;
 use anyhow::{anyhow, bail, Context as _, Result};
 use futures_util::StreamExt;
@@ -35,14 +36,16 @@ const MIN_PART: u64 = 256 * 1024;
 pub enum Event {
     Completed { id: u64, name: String, path: std::path::PathBuf },
     Failed { name: String, error: String },
-    AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers },
+    /// `checksum`: one the download page shows for a single link (browser extension).
+    AddRequest { urls: Vec<String>, name: Option<String>, headers: Headers, checksum: Option<String> },
     QueueFinished(String),
     SchedulerStarted(String),
     SchedulerStopped(String),
     /// The update check found a newer release.
     UpdateAvailable { version: String },
-    /// A finished download was checked against the checksum given for it.
-    ChecksumChecked { name: String, ok: bool },
+    /// A finished download was checked against its expected checksum (`source`: where that
+    /// came from; None = typed in).
+    ChecksumChecked { id: u64, name: String, ok: bool, algo: &'static str, source: Option<ChecksumSource> },
     /// Downloads paused because their drive is almost full.
     DiskFull { free: u64 },
     /// Microsoft Defender scanned a finished download.
@@ -68,6 +71,31 @@ pub enum ScanResult {
     /// Defender isn't there or didn't run (another antivirus, or turned off).
     Unavailable,
 }
+
+/// One line of a download's log (details panel → Log), kept for this session. Stored as data
+/// and worded when shown, so it follows the interface language.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LogEntry {
+    Added,
+    Started,
+    /// What the server said about the file, and how many parts it was split into.
+    Info { size: Option<u64>, resumable: bool, parts: usize },
+    /// A connection failed and is trying again (part number, from 1).
+    Retry { part: usize, error: String },
+    /// The server refused extra connections; this many carry on.
+    Throttled { conns: usize },
+    Paused,
+    Finished,
+    Failed(String),
+    NetworkLost,
+    DiskFull,
+    ChecksumFound { hash: String, source: ChecksumSource },
+    ChecksumChecked(bool),
+    Scanned(ScanResult),
+}
+
+/// Log lines kept per download.
+const LOG_MAX: usize = 200;
 
 /// What an import added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,6 +156,17 @@ pub struct ProbeInfo {
     pub size: Option<u64>,
     pub resumable: bool,
     pub file_name: Option<String>,
+    /// A checksum the server states in its headers.
+    pub checksum: Option<String>,
+}
+
+/// Looking for a new link's published checksum (`Engine::probe`), for the New download dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChecksumLookup {
+    Idle,
+    Looking(String),
+    /// For that link: the checksum and where it was found, or nothing found.
+    Done(String, Option<(String, ChecksumSource)>),
 }
 
 /// Result of checking a new link for an existing download (`Engine::refresh_link`).
@@ -163,6 +202,10 @@ pub struct AddOptions {
     pub headers: Headers,
     /// Expected checksum (from `util::parse_checksum`), checked when the download finishes.
     pub checksum: Option<String>,
+    /// Where `checksum` was found (None: typed in).
+    pub checksum_source: Option<ChecksumSource>,
+    /// Without a checksum: look for a published one (if Settings → Find checksums is on).
+    pub find_checksum: bool,
     /// A file of that name already in the folder is replaced (else the new one is renamed).
     pub overwrite: bool,
 }
@@ -249,6 +292,8 @@ pub struct Item {
     running: AtomicBool,
     /// Bumped whenever the record changes in a way the UI should pick up.
     version: AtomicU64,
+    /// What happened to it this session (unix time, entry), oldest first.
+    log: Mutex<std::collections::VecDeque<(i64, LogEntry)>>,
 }
 
 impl Item {
@@ -265,7 +310,23 @@ impl Item {
             policy_paused: AtomicBool::new(false),
             running: AtomicBool::new(false),
             version: AtomicU64::new(0),
+            log: Mutex::new(std::collections::VecDeque::new()),
         })
+    }
+
+    fn log(&self, e: LogEntry) {
+        let mut log = self.log.lock();
+        if log.len() >= LOG_MAX {
+            log.pop_front();
+        }
+        log.push_back((util::now_unix(), e));
+        drop(log);
+        self.touch();
+    }
+
+    /// This session's log, oldest first.
+    pub fn log_entries(&self) -> Vec<(i64, LogEntry)> {
+        self.log.lock().iter().cloned().collect()
     }
 
     pub fn is_running(&self) -> bool {
@@ -307,6 +368,8 @@ pub struct Inner {
     /// share a single connection, which defeats downloading in parallel.
     parts: reqwest::Client,
     items: RwLock<Vec<Arc<Item>>>,
+    /// Id → download, rebuilt when `generation` moves (downloads added or removed).
+    index: Mutex<(u64, std::collections::HashMap<u64, Arc<Item>>)>,
     queues: RwLock<Vec<Queue>>,
     settings: RwLock<Settings>,
     global: Limiter,
@@ -332,6 +395,8 @@ pub struct Inner {
     restriction: Mutex<Restriction>,
     /// A reconnection check is in flight.
     net_probe: AtomicBool,
+    /// The timed speed limit (Settings → Network) applies right now.
+    timed_on: AtomicBool,
     data_file: PathBuf,
     integration: Mutex<IntegrationState>,
     integration_token: Mutex<Option<CancellationToken>>,
@@ -352,9 +417,19 @@ pub fn data_file() -> PathBuf {
     data_dir().join("state.json")
 }
 
+/// Portable mode: a file named `portable` (or `portable.txt`) next to ByteRush.exe keeps all
+/// data in a `data` folder beside the exe instead of in AppData, e.g. on a USB stick.
+pub fn portable_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    ["portable", "portable.txt"].iter().any(|f| exe_dir.join(f).is_file()).then(|| exe_dir.join("data"))
+}
+
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("BYTERUSH_DATA_DIR") {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = portable_dir() {
+        return dir;
     }
     directories::ProjectDirs::from("app", "ByteRush", "ByteRush")
         .map(|p| p.data_dir().to_path_buf())
@@ -379,6 +454,20 @@ impl Engine {
             size as f64 / 1_048_576.0,
             t0.elapsed().as_secs_f64() * 1000.0
         ));
+
+        let mut persist = persist;
+        // Progress saved after the last full save (see `save_progress`) is newer.
+        let progress_file = data_file.with_file_name(PROGRESS_FILE);
+        if let Some(parts) = std::fs::read(&progress_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<std::collections::HashMap<u64, Vec<Segment>>>(&b).ok())
+        {
+            for r in persist.downloads.iter_mut().filter(|r| r.status != Status::Completed) {
+                if let Some(segs) = parts.get(&r.id) {
+                    r.segments = segs.clone();
+                }
+            }
+        }
 
         let usage = persist.usage;
         let mut queues = persist.queues;
@@ -440,6 +529,8 @@ impl Engine {
             dirty: AtomicBool::new(false),
             progress_dirty: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            index: Mutex::new((u64::MAX, std::collections::HashMap::new())),
+            timed_on: AtomicBool::new(false),
             ctx: OnceLock::new(),
             attention: OnceLock::new(),
             status: OnceLock::new(),
@@ -673,6 +764,17 @@ impl Engine {
     /// Whether "Update now" can install over this copy: an installed copy (the uninstaller sits
     /// next to the exe) and a release with an installer and checksums. Portable copies open
     /// the release page instead.
+    /// The timed speed limit in effect right now (kbps and when it ends), if it is lower than
+    /// the overall limit or that is off.
+    pub fn timed_limit_now(&self) -> Option<(u64, u8, u8)> {
+        if !self.0.timed_on.load(Relaxed) {
+            return None;
+        }
+        let s = self.0.settings.read();
+        let t = &s.timed_limit;
+        (!s.speed_limit_enabled || t.kbps < s.speed_limit_kbps).then_some((t.kbps, t.to_h, t.to_m))
+    }
+
     pub fn can_self_update(&self) -> bool {
         let installed = std::env::current_exe()
             .ok()
@@ -930,10 +1032,27 @@ impl Engine {
             speed_limit_kbps: 0,
             queue_id: o.queue_id,
             headers: o.headers,
+            checksum_lookup: o.checksum.is_none() && o.find_checksum && inner.settings.read().find_checksums,
             checksum: o.checksum,
             checksum_ok: None,
+            checksum_source: o.checksum_source,
+            checksum_checking: false,
         };
-        inner.items.write().push(Item::new(rec));
+        let lookup = rec.checksum_lookup.then(|| (rec.url.clone(), rec.file_name.clone()));
+        let item = Item::new(rec);
+        item.log(LogEntry::Added);
+        inner.items.write().push(item.clone());
+        if let Some((url, name)) = lookup {
+            // Published checksum files and GitHub's asset hash; the server's headers are read
+            // when the download starts (`download`).
+            let (inner2, item) = (inner.clone(), item.clone());
+            inner.rt.spawn(async move {
+                let found = tokio::time::timeout(Duration::from_secs(25), checksum::lookup(&inner2.client, &url, &[name], GITHUB_API)).await.ok().flatten();
+                if let Some((hash, source)) = found {
+                    set_found_checksum(&inner2, &item, hash, source);
+                }
+            });
+        }
         inner.generation.fetch_add(1, Relaxed);
         inner.mark_dirty();
         if o.start {
@@ -968,6 +1087,7 @@ impl Engine {
             r.total_size = None;
             r.status = Status::Stopped;
             r.completed_at = None;
+            r.checksum_ok = None;
         }
         item.touch();
         self.0.start(id);
@@ -1098,8 +1218,12 @@ impl Engine {
         self.0.stop_queue(id);
     }
 
-    pub fn probe(&self, url: String, headers: Headers, slot: Arc<Mutex<ProbeState>>) {
+    /// Checks a new link (name, size, resume support) into `slot`, then, with Settings → Find
+    /// checksums on, looks for its published checksum into `lookup`.
+    pub fn probe(&self, url: String, headers: Headers, slot: Arc<Mutex<ProbeState>>, lookup: Arc<Mutex<ChecksumLookup>>) {
         *slot.lock() = ProbeState::Loading(url.clone());
+        let find = self.0.settings.read().find_checksums;
+        *lookup.lock() = if find { ChecksumLookup::Looking(url.clone()) } else { ChecksumLookup::Idle };
         let inner = self.0.clone();
         self.0.rt.spawn(async move {
             let res = tokio::time::timeout(Duration::from_secs(20), probe_adaptive(&inner.client, &url, &headers))
@@ -1108,11 +1232,36 @@ impl Engine {
                 .and_then(|r| r)
                 .map(|(info, _)| info)
                 .map_err(|e| short_error(&e));
-            let mut s = slot.lock();
-            if matches!(&*s, ProbeState::Loading(u) if *u == url) {
-                *s = ProbeState::Done(url, res);
+            let (header_sum, server_name) = match &res {
+                Ok(info) => (info.checksum.clone(), info.file_name.clone()),
+                Err(_) => (None, None),
+            };
+            {
+                let mut s = slot.lock();
+                if matches!(&*s, ProbeState::Loading(u) if *u == url) {
+                    *s = ProbeState::Done(url.clone(), res);
+                }
             }
-            drop(s);
+            inner.repaint();
+            if !find {
+                return;
+            }
+            let found = match header_sum {
+                Some(h) => Some((h, ChecksumSource::Server)),
+                None => {
+                    let names: Vec<String> = server_name.into_iter().collect();
+                    tokio::time::timeout(Duration::from_secs(25), checksum::lookup(&inner.client, &url, &names, GITHUB_API))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+            };
+            {
+                let mut l = lookup.lock();
+                if matches!(&*l, ChecksumLookup::Looking(u) if *u == url) {
+                    *l = ChecksumLookup::Done(url, found);
+                }
+            }
             inner.repaint();
         });
     }
@@ -1191,7 +1340,18 @@ impl Engine {
 impl Inner {
     /// The overall limit: the user's, tightened to 1 MB/s while "Slow down" is in effect.
     fn apply_global_rate(&self) {
-        let user = global_rate(&self.settings.read());
+        let user = {
+            let s = self.settings.read();
+            let timed = s.timed_limit.active_now();
+            self.timed_on.store(timed, Relaxed);
+            let manual = global_rate(&s);
+            let timed = if timed { s.timed_limit.kbps.max(1).saturating_mul(1024) } else { 0 };
+            match (manual, timed) {
+                (0, t) => t,
+                (m, 0) => m,
+                (m, t) => m.min(t),
+            }
+        };
         let slow = self.restriction.lock().action == PowerAction::SlowDown;
         self.global.set_rate(match (slow, user) {
             (false, r) => r,
@@ -1371,6 +1531,18 @@ impl Inner {
     }
 
     fn find(&self, id: u64) -> Option<Arc<Item>> {
+        let generation = self.generation.load(Relaxed);
+        {
+            let mut ix = self.index.lock();
+            if ix.0 != generation {
+                ix.1 = self.items.read().iter().map(|i| (i.id, i.clone())).collect();
+                ix.0 = generation;
+            }
+            if let Some(item) = ix.1.get(&id) {
+                return Some(item.clone());
+            }
+        }
+        // Added a moment ago, before `generation` moved on.
         self.items.read().iter().find(|i| i.id == id).cloned()
     }
 
@@ -1416,7 +1588,7 @@ impl Inner {
         let token = CancellationToken::new();
         *task = Some(token.clone());
         item.running.store(true, Relaxed);
-        item.touch();
+        item.log(LogEntry::Started);
         drop(task);
         self.rt.spawn(run_download(self.clone(), item, token));
         self.mark_dirty();
@@ -1638,8 +1810,32 @@ impl Inner {
         if let Ok(bytes) = serde_json::to_vec(&persist) {
             crate::perf::note(&format!("save: {:.2} MB", bytes.len() as f64 / 1_048_576.0));
             let tmp = self.data_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &self.data_file).is_ok() {
+                // The full state now holds everything the progress file had.
+                let _ = std::fs::remove_file(self.data_file.with_file_name(PROGRESS_FILE));
+            }
+        }
+    }
+
+    /// Saves just the running downloads' parts (`PROGRESS_FILE`), so a crash loses little
+    /// without rewriting the whole history every 15 s. Loading applies it over the state.
+    fn save_progress(&self) {
+        let parts: std::collections::HashMap<u64, Vec<Segment>> = self
+            .items
+            .read()
+            .iter()
+            .filter(|i| i.is_running())
+            .filter_map(|i| {
+                let r = i.rec.lock();
+                (!r.segments.is_empty()).then(|| (r.id, r.segments.clone()))
+            })
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&parts) {
+            crate::perf::note(&format!("save progress: {} downloads, {:.1} KB", parts.len(), bytes.len() as f64 / 1024.0));
+            let path = self.data_file.with_file_name(PROGRESS_FILE);
+            let tmp = path.with_extension("json.tmp");
             if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.data_file);
+                let _ = std::fs::rename(&tmp, &path);
             }
         }
     }
@@ -1681,14 +1877,25 @@ async fn tick_loop(inner: Arc<Inner>) {
         }
         if n % 4 == 0 {
             inner.tick_schedule();
+            // The timed speed limit starting or ending.
+            if inner.settings.read().timed_limit.active_now() != inner.timed_on.load(Relaxed) {
+                inner.apply_global_rate();
+                inner.repaint();
+            }
             // Structural changes are saved within 2 s; bare progress every 15 s, so a crash
             // loses little without rewriting the whole history twice a second.
             let structural = inner.dirty.swap(false, Relaxed);
             let progress = n % 30 == 0 && inner.progress_dirty.load(Relaxed);
-            if structural || progress {
+            if structural {
                 inner.progress_dirty.store(false, Relaxed);
                 let i = inner.clone();
                 let _ = tokio::task::spawn_blocking(move || crate::perf::time("engine.save", || i.save())).await;
+            } else if progress {
+                // Only the running downloads' parts, in a small file of their own: the whole
+                // history isn't rewritten for it.
+                inner.progress_dirty.store(false, Relaxed);
+                let i = inner.clone();
+                let _ = tokio::task::spawn_blocking(move || crate::perf::time("engine.save_progress", || i.save_progress())).await;
             }
         }
     }
@@ -1751,7 +1958,61 @@ pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers) -> Re
         size,
         resumable,
         file_name: cd_name.or(url_name).map(|n| util::sanitize_filename(&n)),
+        checksum: checksum::from_headers(headers),
     })
+}
+
+/// Running downloads' parts between full saves, next to the state file.
+const PROGRESS_FILE: &str = "progress.json";
+
+/// GitHub's API, for release assets' published checksums.
+const GITHUB_API: &str = "https://api.github.com";
+
+/// A checksum found for a download after it was added. If the download has already finished,
+/// it is checked right away.
+fn set_found_checksum(inner: &Arc<Inner>, item: &Arc<Item>, hash: String, source: ChecksumSource) {
+    {
+        let mut r = item.rec.lock();
+        if r.checksum.is_some() || !r.checksum_lookup {
+            return;
+        }
+        r.checksum = Some(hash.clone());
+        r.checksum_source = Some(source.clone());
+        r.checksum_lookup = false;
+    }
+    item.log(LogEntry::ChecksumFound { hash, source });
+    inner.mark_dirty();
+    inner.repaint();
+    verify_checksum(inner, item);
+}
+
+/// Hashes a finished download that has an expected checksum (off the async threads) and
+/// reports the result. Does nothing if it isn't finished, has no checksum, or was checked.
+fn verify_checksum(inner: &Arc<Inner>, item: &Arc<Item>) {
+    let (expected, path, name, source) = {
+        let mut r = item.rec.lock();
+        if r.status != Status::Completed || r.checksum_ok.is_some() || r.checksum_checking {
+            return;
+        }
+        let Some(expected) = r.checksum.clone() else { return };
+        r.checksum_checking = true;
+        (expected, r.path(), r.file_name.clone(), r.checksum_source.clone())
+    };
+    item.touch();
+    inner.repaint();
+    let (inner, item) = (inner.clone(), item.clone());
+    std::thread::spawn(move || {
+        let ok = util::file_checksum_matches(&path, &expected).unwrap_or(false);
+        {
+            let mut r = item.rec.lock();
+            r.checksum_checking = false;
+            r.checksum_ok = Some(ok);
+        }
+        item.log(LogEntry::ChecksumChecked(ok));
+        inner.mark_dirty();
+        let id = item.id;
+        inner.push_event(Event::ChecksumChecked { id, name, ok, algo: checksum::algo_name(&expected), source });
+    });
 }
 
 fn build_segments(size: Option<u64>, resumable: bool, conns: u64) -> Vec<Segment> {
@@ -1840,7 +2101,13 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
         *task = None;
         item.running.store(false, Relaxed);
     }
-    item.touch();
+    item.log(match &event {
+        Some(Event::Completed { .. }) => LogEntry::Finished,
+        Some(Event::DiskFull { .. }) => LogEntry::DiskFull,
+        Some(Event::Failed { .. }) if item.net_failed.load(Relaxed) => LogEntry::NetworkLost,
+        Some(Event::Failed { error, .. }) => LogEntry::Failed(error.clone()),
+        _ => LogEntry::Paused,
+    });
     // Count what arrived since the last stats tick (the usage line would miss it otherwise).
     let rest = {
         let mut st = item.stats.lock();
@@ -1855,26 +2122,17 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
     // Virus scan (optional): Microsoft Defender checks the finished file.
     if let Some(Event::Completed { name, path, .. }) = &event {
         if inner.settings.read().scan_downloads {
-            let (inner, name, path) = (inner.clone(), name.clone(), path.clone());
+            let (inner, item, name, path) = (inner.clone(), item.clone(), name.clone(), path.clone());
             std::thread::spawn(move || {
                 let result = scan_with_defender(&path);
+                item.log(LogEntry::Scanned(result));
                 inner.push_event(Event::Scanned { name, result });
             });
         }
     }
-    // A checksum was given: hash the file off the async threads and report the result.
-    if let Some(Event::Completed { name, path, .. }) = &event {
-        let expected = item.rec.lock().checksum.clone();
-        if let Some(expected) = expected {
-            let (inner, item, name, path) = (inner.clone(), item.clone(), name.clone(), path.clone());
-            std::thread::spawn(move || {
-                let ok = util::file_checksum_matches(&path, &expected).unwrap_or(false);
-                item.rec.lock().checksum_ok = Some(ok);
-                item.touch();
-                inner.mark_dirty();
-                inner.push_event(Event::ChecksumChecked { name, ok });
-            });
-        }
+    // An expected checksum: hash the file off the async threads and report the result.
+    if matches!(&event, Some(Event::Completed { .. })) {
+        verify_checksum(&inner, &item);
     }
     match event {
         Some(e) => inner.push_event(e),
@@ -1932,10 +2190,20 @@ async fn download(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToke
             file.set_len(size).context("cannot allocate file")?;
         }
         let mut r = item.rec.lock();
+        if r.checksum_lookup && r.checksum.is_none() {
+            if let Some(h) = info.checksum.clone() {
+                r.checksum = Some(h);
+                r.checksum_source = Some(ChecksumSource::Server);
+                r.checksum_lookup = false;
+            }
+        }
         r.headers = working_headers;
         r.total_size = info.size;
         r.resumable = info.resumable;
         r.segments = build_segments(info.size, info.resumable, conns as u64);
+        let parts = r.segments.len();
+        drop(r);
+        item.log(LogEntry::Info { size: info.size, resumable: info.resumable, parts });
     }
 
     item.rec.lock().status = Status::Downloading;
@@ -1983,6 +2251,7 @@ async fn download(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToke
                     // Too many connections for this server: keep only the ones that work.
                     // The throttled part is picked up again when one of them frees up.
                     sched.limit = sched.active.len();
+                    sched.item.log(LogEntry::Throttled { conns: sched.limit });
                 }
             }
             Err(e) => {
@@ -2117,6 +2386,9 @@ async fn worker(
                 attempt += 1;
                 if !resumable || attempt > max_retries {
                     return Err(e);
+                }
+                if !token.is_cancelled() {
+                    item.log(LogEntry::Retry { part: idx + 1, error: short_error(&e) });
                 }
                 let delay = Duration::from_millis(400 * (1u64 << attempt.min(5)));
                 tokio::select! {

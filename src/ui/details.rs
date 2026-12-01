@@ -5,7 +5,8 @@ use super::widgets::{self, icon_button, paint_text, Icon, Kind};
 use crate::i18n::{tr, trf};
 use crate::model::Status;
 use crate::util;
-use egui::{pos2, vec2, Align, Align2, Context, Frame, Id, Layout, Rect, Stroke, Ui, UiBuilder};
+use crate::engine::{LogEntry, ScanResult};
+use egui::{pos2, vec2, Align, Align2, Color32, Context, CursorIcon, FontId, Frame, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder};
 
 /// Default and smallest height of the details panel.
 const PANEL_H: f32 = 246.0;
@@ -64,14 +65,16 @@ impl App {
                 ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
                     ui.multiply_opacity(t);
                     // The speed history is read for this one download only, not copied for every row.
-                    let (history, since) = cache
-                        .item(row.id)
+                    let item = cache.item(row.id);
+                    let (history, since) = item
                         .map(|it| {
                             let st = it.stats.lock();
                             (st.history.clone(), st.last_sample.map_or(1.0, |t| t.elapsed().as_secs_f32()))
                         })
                         .unwrap_or_default();
-                    self.details_content(ui, pal, row, &history, since);
+                    // The log is only copied while its tab is showing.
+                    let log = if self.details_tab == 2 { item.map(|it| it.log_entries()).unwrap_or_default() } else { Vec::new() };
+                    self.details_content(ui, pal, row, &history, since, &log);
                 });
                 let close = Rect::from_min_size(pos2(full.right() - 44.0, full.top() + 8.0), vec2(34.0, 34.0));
                 ui.scope_builder(UiBuilder::new().max_rect(close), |ui| {
@@ -83,7 +86,7 @@ impl App {
             });
     }
 
-    fn details_content(&mut self, ui: &mut Ui, pal: &Palette, row: &RowData, history: &std::collections::VecDeque<f32>, since_sample: f32) {
+    fn details_content(&mut self, ui: &mut Ui, pal: &Palette, row: &RowData, history: &std::collections::VecDeque<f32>, since_sample: f32, log: &[(i64, LogEntry)]) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let area = ui.max_rect();
@@ -101,7 +104,8 @@ impl App {
         paint_text(&painter, pos2(ic.x + 34.0, area.top() + 2.0), Align2::LEFT_TOP, &row.rec.file_name, 16.0, pal.text, left_w - 60.0);
         let scol = anim::smooth_color(&ctx, Id::new(("dsc", row.id)), status_color(pal, row), 8.0);
         let pulse = (row.rec.status == Status::Downloading && anim::enabled()).then(|| ((now * 0.9) % 1.0) as f32);
-        widgets::paint_badge(&painter, pos2(ic.x + 34.0, area.top() + 37.0), row.status_text(), scol, 1.0, pulse);
+        let badge = widgets::paint_badge(&painter, pos2(ic.x + 34.0, area.top() + 37.0), row.status_text(), scol, 1.0, pulse);
+        self.details_tabs(ui, pal, badge, area.left() + left_w);
 
         let y0 = area.top() + 62.0;
         let label_w = 78.0;
@@ -113,6 +117,17 @@ impl App {
         kv(y0 + 19.0, tr("det.saved_to"), &row.rec.path().display().to_string());
         if let Status::Failed(e) = &row.rec.status {
             paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, e, 12.0, pal.danger, left_w);
+        } else if let Some((text, col)) = checksum_line(pal, row) {
+            paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, tr("det.checksum"), 12.0, pal.text_faint, label_w - 6.0);
+            let mut vx = area.left() + label_w;
+            if let Some(ok) = row.rec.checksum_ok.filter(|_| row.rec.checksum.is_some()) {
+                widgets::paint_mark(&painter, pos2(vx + 4.5, y0 + 38.0 + 8.0), 9.0, ok, col);
+                vx += 15.0;
+            }
+            let r = paint_text(&painter, pos2(vx, y0 + 38.0), Align2::LEFT_TOP, &text, 12.0, col, left_w - (vx - area.left()) - 4.0);
+            if let Some(h) = &row.rec.checksum {
+                ui.interact(r, Id::new(("det_ck", row.id)), Sense::hover()).on_hover_text(trf("det.ck_tip", &[("hash", h)]));
+            }
         }
 
         let btn_rect = Rect::from_min_size(pos2(area.left(), y0 + 58.0), vec2(left_w + 120.0, 36.0));
@@ -144,6 +159,19 @@ impl App {
         let dl = row.downloaded;
         let parts_left = row.rec.segments.iter().filter(|s| !s.is_done()).count();
         let max = row.rec.connections;
+        let seg_top = area.top() + 172.0 + extra;
+        match self.details_tab {
+            1 => {
+                parts_table(ui, pal, row, Rect::from_min_max(pos2(sx, area.top()), pos2(area.right() - 40.0, seg_top - 10.0)));
+                self.segment_map(&painter, &ctx, pal, row, area, seg_top, completed, now);
+                return;
+            }
+            2 => {
+                log_list(ui, pal, row.id, log, Rect::from_min_max(pos2(sx, area.top()), pos2(area.right() - 40.0, area.bottom())));
+                return;
+            }
+            _ => {}
+        }
         let stats = [
             (tr("det.size"), row.rec.total_size.map(util::format_size).unwrap_or_else(|| tr("list.unknown").into())),
             (tr("det.downloaded"), util::format_size(dl)),
@@ -183,8 +211,48 @@ impl App {
             widgets::paint_graph(&painter, &ctx, Id::new(("graph", row.id)), graph, history, since_sample, pal, row.running, now);
         }
 
-        // Segment map
-        let seg_top = area.top() + 172.0 + extra;
+        self.segment_map(&painter, &ctx, pal, row, area, seg_top, completed, now);
+    }
+
+    /// Info · Connections · Log, beside the status badge (ending near `right`).
+    fn details_tabs(&mut self, ui: &mut Ui, pal: &Palette, badge: Rect, right: f32) {
+        let ctx = ui.ctx().clone();
+        let painter = ui.painter().clone();
+        let labels = [tr("det.tab_info"), tr("det.tab_parts"), tr("det.tab_log")];
+        let font = FontId::proportional(12.5);
+        let widths: Vec<f32> = labels.iter().map(|l| painter.layout_no_wrap(l.to_string(), font.clone(), pal.text).size().x).collect();
+        let gap = 16.0;
+        let total: f32 = widths.iter().sum::<f32>() + gap * (labels.len() - 1) as f32;
+        let mut x = (right - total).max(badge.right() + 18.0);
+        let y = badge.center().y;
+        let mut xs = Vec::new();
+        for (i, label) in labels.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x, y - 11.0), vec2(widths[i], 22.0));
+            let selected = self.details_tab == i;
+            let resp = ui
+                .interact(r.expand2(vec2(6.0, 0.0)), Id::new(("det_tab", i)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label));
+            if resp.clicked() {
+                self.details_tab = i;
+            }
+            let h = anim::bool_anim(&ctx, Id::new(("det_tab_h", i)), resp.hovered(), 18.0);
+            let col = if selected { pal.text } else { anim::lerp_color(pal.text_faint, pal.text, h * 0.6) };
+            painter.text(pos2(x, y), Align2::LEFT_CENTER, *label, font.clone(), col);
+            xs.push(x);
+            x += widths[i] + gap;
+        }
+        // The underline slides to the chosen tab.
+        let sel = self.details_tab.min(labels.len() - 1);
+        let ux = anim::smooth(&ctx, Id::new("det_tab_ux"), xs[sel], 16.0);
+        let uw = anim::smooth(&ctx, Id::new("det_tab_uw"), widths[sel], 16.0);
+        painter.rect_filled(Rect::from_min_size(pos2(ux, y + 9.0), vec2(uw, 2.0)), 1.0, pal.accent);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segment_map(&self, painter: &egui::Painter, ctx: &Context, pal: &Palette, row: &RowData, area: Rect, seg_top: f32, completed: bool, now: f64) {
+        let painter = painter.clone();
+        let ctx = ctx.clone();
         paint_text(&painter, pos2(area.left(), seg_top), Align2::LEFT_TOP, tr("det.map"), 12.0, pal.text_faint, 260.0);
         let bar = Rect::from_min_max(pos2(area.left(), seg_top + 20.0), pos2(area.right(), seg_top + 36.0));
         if completed {
@@ -200,5 +268,120 @@ impl App {
             paint_text(&painter, pos2(area.right(), seg_top), Align2::RIGHT_TOP, &summary, 12.0, pal.text_dim, 260.0);
             widgets::paint_segments(&painter, &ctx, Id::new(("segs", row.id)), bar, &row.rec.segments, row.rec.total_size, pal, row.running, now);
         }
+    }
+}
+
+/// The details panel's checksum line: what the file is checked against, and the result.
+fn checksum_line(pal: &Palette, row: &RowData) -> Option<(String, Color32)> {
+    let r = &row.rec;
+    let completed = r.status == Status::Completed;
+    let Some(hash) = &r.checksum else {
+        return completed.then(|| (tr("det.ck_none").to_string(), pal.text_faint));
+    };
+    let what = super::dialogs::checksum_what(crate::checksum::algo_name(hash), r.checksum_source.as_ref());
+    Some(match r.checksum_ok {
+        Some(true) => (trf("det.ck_ok", &[("what", &what)]), pal.success),
+        Some(false) => (trf("det.ck_bad", &[("what", &what)]), pal.danger),
+        None if r.checksum_checking => (trf("det.ck_checking", &[("what", &what)]), pal.text_dim),
+        None => (trf("det.ck_pending", &[("what", &what)]), pal.text_dim),
+    })
+}
+
+/// Connections tab: one line per part, with its byte range, progress and state.
+fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
+    let painter = ui.painter().clone();
+    let segs = &row.rec.segments;
+    if segs.is_empty() {
+        let msg = if row.rec.status == Status::Completed { tr("det.parts_done") } else { tr("det.parts_none") };
+        paint_text(&painter, pos2(region.left(), region.top() + 4.0), Align2::LEFT_TOP, msg, 12.0, pal.text_faint, region.width());
+        return;
+    }
+    // Columns: part, range, progress bar + percent, state.
+    let cols = [0.0, 52.0, 250.0, 420.0];
+    let heads = [tr("det.col_part"), tr("det.col_range"), tr("det.col_progress"), tr("det.col_state")];
+    for (x, h) in cols.iter().zip(heads) {
+        paint_text(&painter, pos2(region.left() + x, region.top()), Align2::LEFT_TOP, h, 11.0, pal.text_faint, 160.0);
+    }
+    let list = Rect::from_min_max(pos2(region.left(), region.top() + 20.0), region.max);
+    ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
+        ScrollArea::vertical().id_salt(("parts", row.id)).auto_shrink([false, false]).show(ui, |ui| {
+            for (i, s) in segs.iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                let p = ui.painter();
+                let y = r.center().y;
+                let at = |k: usize| pos2(r.left() + cols[k], y);
+                paint_text(p, at(0), Align2::LEFT_CENTER, &format!("{}", i + 1), 12.0, pal.text_dim, 44.0);
+                let end = if s.is_open() { tr("list.unknown").to_string() } else { util::format_size(s.end) };
+                paint_text(p, at(1), Align2::LEFT_CENTER, &format!("{} – {}", util::format_size(s.start), end), 12.0, pal.text_dim, 190.0);
+                let len = s.end.saturating_sub(s.start);
+                let frac = if s.is_done() { 1.0 } else if len > 0 && !s.is_open() { (s.downloaded as f32 / len as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let bar = Rect::from_min_size(pos2(r.left() + cols[2], y - 3.0), vec2(110.0, 6.0));
+                p.rect_filled(bar, 3.0, pal.track);
+                let col = if s.is_done() { pal.success } else { pal.accent };
+                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, col);
+                paint_text(p, pos2(bar.right() + 8.0, y), Align2::LEFT_CENTER, &format!("{:.0}%", frac * 100.0), 12.0, pal.text_dim, 44.0);
+                let (state, scol) = if s.is_done() {
+                    (tr("det.part_done"), pal.success)
+                } else if row.running && s.downloaded > 0 {
+                    (tr("det.part_active"), pal.accent)
+                } else {
+                    (tr("det.part_waiting"), pal.text_faint)
+                };
+                paint_text(p, at(3), Align2::LEFT_CENTER, state, 12.0, scol, 120.0);
+            }
+        });
+    });
+}
+
+/// Log tab: this session's events for the download, newest at the bottom.
+fn log_list(ui: &mut Ui, pal: &Palette, id: u64, log: &[(i64, LogEntry)], region: Rect) {
+    if log.is_empty() {
+        paint_text(ui.painter(), pos2(region.left(), region.top() + 4.0), Align2::LEFT_TOP, tr("det.log_empty"), 12.0, pal.text_faint, region.width());
+        return;
+    }
+    ui.scope_builder(UiBuilder::new().max_rect(region), |ui| {
+        ScrollArea::vertical().id_salt(("log", id)).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (t, e) in log {
+                let (text, col) = log_text(pal, e);
+                let time = chrono::DateTime::from_timestamp(*t, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+                    .unwrap_or_default();
+                ui.horizontal_top(|ui| {
+                    ui.label(RichText::new(time).size(12.0).color(pal.text_faint).monospace());
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(col)).wrap());
+                });
+            }
+        });
+    });
+}
+
+/// A log entry in words, and its colour.
+fn log_text(pal: &Palette, e: &LogEntry) -> (String, Color32) {
+    match e {
+        LogEntry::Added => (tr("log.added").into(), pal.text_dim),
+        LogEntry::Started => (tr("log.started").into(), pal.text_dim),
+        LogEntry::Info { size, resumable, parts } => {
+            let size = size.map(util::format_size).unwrap_or_else(|| tr("list.unknown").into());
+            let resume = tr(if *resumable { "log.resumable" } else { "log.not_resumable" });
+            (trf("log.info", &[("size", &size), ("resume", &resume), ("n", parts)]), pal.text_dim)
+        }
+        LogEntry::Retry { part, error } => (trf("log.retry", &[("part", part), ("error", error)]), pal.warning),
+        LogEntry::Throttled { conns } => (trf("log.throttled", &[("n", conns)]), pal.warning),
+        LogEntry::Paused => (tr("log.paused").into(), pal.text_dim),
+        LogEntry::Finished => (tr("log.finished").into(), pal.success),
+        LogEntry::Failed(err) => (trf("log.failed", &[("error", err)]), pal.danger),
+        LogEntry::NetworkLost => (tr("log.network").into(), pal.warning),
+        LogEntry::DiskFull => (tr("log.disk_full").into(), pal.warning),
+        LogEntry::ChecksumFound { hash, source } => {
+            let what = super::dialogs::checksum_what(crate::checksum::algo_name(hash), Some(source));
+            (trf("log.ck_found", &[("what", &what)]), pal.text_dim)
+        }
+        LogEntry::ChecksumChecked(true) => (tr("log.ck_ok").into(), pal.success),
+        LogEntry::ChecksumChecked(false) => (tr("log.ck_bad").into(), pal.danger),
+        LogEntry::Scanned(ScanResult::Clean) => (tr("log.scan_clean").into(), pal.success),
+        LogEntry::Scanned(ScanResult::Threat) => (tr("log.scan_threat").into(), pal.danger),
+        LogEntry::Scanned(ScanResult::Unavailable) => (tr("log.scan_na").into(), pal.text_faint),
     }
 }

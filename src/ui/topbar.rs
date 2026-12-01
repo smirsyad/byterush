@@ -382,6 +382,7 @@ impl App {
             let (_, rect) = ui.allocate_space(vec2(46.0, h));
             let id = Id::new(("winctl", key));
             let resp = ui.interact(rect, id, Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
             let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered(), 20.0);
             let press = anim::bool_anim(&ctx, id.with("p"), resp.is_pointer_button_down_on(), 30.0);
             let painter = ui.painter();
@@ -506,6 +507,7 @@ impl App {
         let hit = |ui: &mut Ui, key: &str, r: Rect, tip: &str| -> egui::Response {
             let area = r.expand2(vec2(6.0, 4.0));
             let resp = ui.interact(area, Id::new(("sb", key)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
             let h = anim::bool_anim(ui.ctx(), Id::new(("sb_h", key)), resp.hovered(), 18.0);
             if h > 0.01 {
                 ui.painter().rect_filled(area, 6.0, fade(pal.row_hover, h * 1.8));
@@ -667,8 +669,15 @@ impl App {
         painter.galley(pos2(x + 15.0, top), speed, pal.text);
         x += 15.0 + speed_w;
         // The limit, when one is on (click: the same menu).
-        let limit_text = (s.speed_limit_enabled && s.speed_limit_kbps > 0)
-            .then(|| trf("sb.limit", &[("speed", &util::format_speed(s.speed_limit_kbps as f64 * 1024.0))]));
+        // The timed limit, while it applies and is the lower one, says until when.
+        let limit_text = match self.engine.timed_limit_now() {
+            Some((kbps, h, m)) => Some(trf(
+                "sb.limit_until",
+                &[("speed", &util::format_speed(kbps as f64 * 1024.0)), ("time", &format!("{h:02}:{m:02}"))],
+            )),
+            None => (s.speed_limit_enabled && s.speed_limit_kbps > 0)
+                .then(|| trf("sb.limit", &[("speed", &util::format_speed(s.speed_limit_kbps as f64 * 1024.0))])),
+        };
         if let Some((text, a)) = self.sb_fade(&ctx, "limit", limit_text) {
             x += 10.0 * a;
             let g = galley(text, fade(pal.accent, a));
@@ -766,6 +775,7 @@ fn add_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     let (_, rect) = ui.allocate_space(vec2(text_w + 46.0, 34.0));
     let id = Id::new("tb_add");
     let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let ctx = ui.ctx();
     let hover = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 16.0);
     let press = anim::bool_anim(ctx, id.with("p"), resp.is_pointer_button_down_on(), 30.0);

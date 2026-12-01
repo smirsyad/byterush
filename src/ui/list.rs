@@ -186,6 +186,7 @@ impl App {
             let movable = c.title != "col.name";
             // Drag a header to reorder it; click it to sort.
             let resp = ui.interact(r, id, if movable { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr(c.title)));
             resp.context_menu(|ui| self.column_menu(ui, prefs));
             if let (Some(key), true) = (c.key, resp.clicked()) {
                 if self.sort.0 == key {
@@ -326,6 +327,12 @@ impl App {
         // Finished rows can be dragged out of the window as files.
         let finished = row.rec.status == Status::Completed;
         let resp = ui.interact(rect, id, if finished { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
+        // Read out as "name, status, 45%" (built only when a screen reader asks).
+        let is_selected = self.selected.contains(&row.id);
+        resp.widget_info(|| {
+            let pct = row.progress().map(|p| format!(", {:.0}%", p * 100.0)).unwrap_or_default();
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, format!("{}, {}{pct}", row.rec.file_name, row.status_text()))
+        });
         if finished && resp.drag_started() {
             self.drag_out = Some(row.id);
         }
@@ -384,15 +391,34 @@ impl App {
                     let tx = x(c) + 44.0;
                     if compact {
                         // One line: the name (a failure shows in the status column).
-                        paint_text(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 52.0);
+                        let nr = paint_text(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 66.0);
+                        if let (Status::Completed, Some(ok)) = (&row.rec.status, row.rec.checksum_ok) {
+                            let col = fade(if ok { pal.success } else { pal.danger }, alpha);
+                            widgets::paint_mark(&painter, pos2(nr.right() + 10.0, cy + 0.5), 9.0, ok, col);
+                        }
                         continue;
                     }
                     paint_text(&painter, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &row.rec.file_name, 14.0, text, c.w - 52.0);
                     let (sub, sub_col) = match &row.rec.status {
                         Status::Failed(e) => (e.clone(), fade(pal.danger, alpha)),
+                        Status::Completed if row.rec.checksum_ok == Some(false) => (tr("list.ck_bad").to_string(), fade(pal.danger, alpha)),
                         _ => (row.host.clone(), faint),
                     };
-                    paint_text(&painter, pos2(tx, cy + 10.0), Align2::LEFT_CENTER, &sub, 11.5, sub_col, c.w - 52.0);
+                    let sr = paint_text(&painter, pos2(tx, cy + 10.0), Align2::LEFT_CENTER, &sub, 11.5, sub_col, c.w - 52.0);
+                    // A verified download says so after its host.
+                    if row.rec.status == Status::Completed && row.rec.checksum_ok == Some(true) {
+                        if let Some(h) = &row.rec.checksum {
+                            let green = fade(pal.success, alpha);
+                            let dot = paint_text(&painter, pos2(sr.right() + 6.0, cy + 10.0), Align2::LEFT_CENTER, "·", 11.5, faint, 10.0);
+                            let mx = dot.right() + 11.0;
+                            let room = c.w - 52.0 - (mx + 8.0 - tx);
+                            if room > 30.0 {
+                                widgets::paint_mark(&painter, pos2(mx, cy + 10.5), 8.5, true, green);
+                                let label = trf("list.ck_ok", &[("algo", &crate::checksum::algo_name(h))]);
+                                paint_text(&painter, pos2(mx + 8.0, cy + 10.0), Align2::LEFT_CENTER, &label, 11.5, green, room);
+                            }
+                        }
+                    }
                 }
                 "col.size" => {
                     let dl = row.downloaded;
@@ -401,8 +427,10 @@ impl App {
                             paint_text(&painter, at(c, 0.0), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
                         }
                         Some(t) => {
-                            paint_text(&painter, at(c, -8.0), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
-                            if row.rec.status != Status::Completed && dl > 0 {
+                            let two = row.rec.status != Status::Completed && dl > 0;
+                            let dy = anim::smooth(&ctx, id.with("size_dy"), if two { -8.0 } else { 0.0 }, 12.0);
+                            paint_text(&painter, at(c, dy), Align2::LEFT_CENTER, &util::format_size(t), 13.0, text, c.w - 8.0);
+                            if two {
                                 // Eases between engine updates instead of jumping every half second.
                                 let shown = anim::smooth_live(&ctx, id.with("dl"), dl as f32, 5.0).max(0.0) as u64;
                                 paint_text(&painter, at(c, 10.0), Align2::LEFT_CENTER, &trf("list.done", &[("size", &util::format_size(shown))]), 11.0, faint, c.w - 8.0);
@@ -496,6 +524,7 @@ impl App {
                 let br = Rect::from_min_size(pos2(pill.left() + 5.0 + k as f32 * (size + gap), cy - size / 2.0), vec2(size, size));
                 let bid = id.with(("quick", k));
                 let b = ui.interact(br, bid, Sense::CLICK);
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
                 let bh = anim::bool_anim(&ctx, bid.with("h"), b.hovered(), 20.0);
                 if bh > 0.01 {
                     painter.rect_filled(br, 8.0, fade(pal.accent_soft, bh * a));

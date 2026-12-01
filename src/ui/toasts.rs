@@ -21,6 +21,10 @@ pub enum ToastAction {
     OpenUpdate,
     /// Show the Completed view (on a grouped "n downloads finished").
     ShowCompleted,
+    /// Download it again (a checksum mismatch).
+    Restart(u64),
+    /// Ask to delete it with its file (a checksum mismatch).
+    AskDelete(u64),
 }
 
 struct Toast {
@@ -29,6 +33,8 @@ struct Toast {
     count: usize,
     id: u64,
     text: String,
+    /// A smaller second line, up to two rows (wrapped).
+    detail: Option<String>,
     kind: ToastKind,
     born: f64,
     life: f64,
@@ -50,6 +56,8 @@ const W: f32 = 350.0;
 const H: f32 = 58.0;
 /// Height with a row of buttons under the text.
 const H_ACTIONS: f32 = 92.0;
+/// Extra height for a two-row detail line.
+const DETAIL_H: f32 = 30.0;
 
 impl Toasts {
     pub fn push(&mut self, text: impl Into<String>, kind: ToastKind, now: f64) {
@@ -60,7 +68,7 @@ impl Toasts {
     pub fn push_with(&mut self, text: impl Into<String>, kind: ToastKind, now: f64, actions: Vec<(String, ToastAction)>) {
         self.next += 1;
         let life = if actions.is_empty() { LIFE } else { ACTION_LIFE };
-        self.list.push(Toast { id: self.next, text: text.into(), kind, born: now, life, dismissed: None, actions, group: None, count: 1 });
+        self.list.push(Toast { id: self.next, text: text.into(), detail: None, kind, born: now, life, dismissed: None, actions, group: None, count: 1 });
         let live = self.list.iter().filter(|t| t.dismissed.is_none()).count();
         if live > 4 {
             if let Some(t) = self.list.iter_mut().find(|t| t.dismissed.is_none()) {
@@ -97,6 +105,14 @@ impl Toasts {
         }
     }
 
+    /// Gives the toast just pushed a second line, and a little longer on screen to read it.
+    pub fn set_detail(&mut self, detail: impl Into<String>) {
+        if let Some(t) = self.list.last_mut() {
+            t.detail = Some(detail.into());
+            t.life += 3.0;
+        }
+    }
+
     /// Buttons clicked since the last call.
     pub fn take_triggered(&mut self) -> Vec<ToastAction> {
         std::mem::take(&mut self.triggered)
@@ -121,7 +137,7 @@ impl Toasts {
         let mut y = screen.bottom() - 44.0;
 
         for t in self.list.iter_mut().rev() {
-            let h = if t.actions.is_empty() { H } else { H_ACTIONS };
+            let h = if t.actions.is_empty() { H } else { H_ACTIONS } + if t.detail.is_some() { DETAIL_H } else { 0.0 };
             let inn = anim::ease_out_back(anim::progress(now, t.born, 0.5));
             let out = t.dismissed.map_or(0.0, |d| anim::ease_in_out(anim::progress(now, d, 0.35)));
             let target = y - h;
@@ -152,6 +168,8 @@ impl Toasts {
                     hovered = body.hovered();
                     for (i, br) in button_rects.iter().enumerate() {
                         let b = ui.interact(*br, Id::new(("toast_btn", t.id, i)), Sense::click());
+                        let label = t.actions[i].0.clone();
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
                         hovered |= b.hovered();
                         if b.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -185,11 +203,17 @@ impl Toasts {
             painter.rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), 14.0, fade(pal.shadow, 0.5 * alpha));
             painter.rect_filled(rect, 12.0, fade(pal.surface, alpha));
             painter.rect_stroke(rect, 12.0, Stroke::new(1.0f32, fade(pal.border, alpha)), StrokeKind::Inside);
-            let text_y = rect.top() + H / 2.0;
+            let text_y = rect.top() + if t.detail.is_some() { 24.0 } else { H / 2.0 };
             let ic = pos2(rect.left() + 28.0, text_y);
             super::widgets::dot(&painter, ic, 15.0, fade(col, 0.18 * alpha));
             painter.text(ic, Align2::CENTER_CENTER, icon, FontId::proportional(14.0), fade(col, alpha));
             paint_text(&painter, pos2(rect.left() + 54.0, text_y), Align2::LEFT_CENTER, &t.text, 14.0, fade(pal.text, alpha), W - 70.0);
+            if let Some(d) = &t.detail {
+                let mut job = egui::text::LayoutJob::single_section(d.clone(), egui::TextFormat::simple(FontId::proportional(12.0), fade(pal.text_dim, alpha)));
+                job.wrap = egui::text::TextWrapping { max_width: W - 70.0, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+                let galley = painter.layout_job(job);
+                painter.galley(pos2(rect.left() + 54.0, text_y + 12.0), galley, fade(pal.text_dim, alpha));
+            }
 
             for (i, (label, _)) in t.actions.iter().enumerate() {
                 let Some(br) = button_rects.get(i) else { continue };

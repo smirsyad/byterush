@@ -150,6 +150,8 @@ fn env(name: &str) -> Env {
 fn add(e: &Env, port: u16, conns: u8) -> u64 {
     e.engine.add(AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite: false,
         url: format!("http://127.0.0.1:{port}/files/data.bin"),
         file_name: None,
@@ -275,6 +277,8 @@ fn browser_session_headers_are_forwarded() {
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite: false,
         url: format!("http://127.0.0.1:{port}/private/file.bin"),
         file_name: None,
@@ -304,6 +308,8 @@ fn rejected_browser_headers_fall_back_to_cookie_only() {
     let port = e.rt.block_on(serve_auth(data.clone(), true, 0, Some("session=abc123")));
     let id = e.engine.add(AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite: false,
         url: format!("http://127.0.0.1:{port}/f.bin"),
         file_name: None,
@@ -489,6 +495,8 @@ fn bench_real_url() {
     let e = env("realurl");
     let id = e.engine.add(AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite: false,
         url,
         file_name: None,
@@ -549,6 +557,8 @@ fn per_download_speed_limit() {
     let port = e.rt.block_on(serve(data.clone(), true, 0));
     let id = e.engine.add(AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite: false,
         url: format!("http://127.0.0.1:{port}/files/data.bin"),
         file_name: None,
@@ -600,6 +610,8 @@ fn existing_file_keep_both_or_replace() {
     std::fs::write(&old, b"old file").unwrap();
     let mut opts = |overwrite: bool| AddOptions {
         checksum: None,
+        checksum_source: None,
+        find_checksum: false,
         overwrite,
         url: format!("http://127.0.0.1:{port}/files/data.bin"),
         file_name: None,
@@ -661,4 +673,289 @@ fn defender_scan() {
     let r = scan_with_defender(&p);
     println!("DEFENDER harmless file: {r:?} in {:.1} s", t.elapsed().as_secs_f64());
     let _ = std::fs::remove_file(&p);
+}
+
+// ---------------------------------------------------------------------------
+// Finding published checksums
+// ---------------------------------------------------------------------------
+
+type Routes = std::collections::HashMap<String, (u16, &'static str, String, Vec<u8>)>;
+
+/// A server that answers by path: `routes` maps a path to (status, content type, extra
+/// header lines, body); anything else is a 404, or with `soft_404`, an HTML page holding a
+/// hash-like string. Counts requests for paths other than the download itself.
+async fn serve_paths(routes: Arc<Routes>, soft_404: bool, side_hits: Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else { return };
+            let (routes, side_hits) = (routes.clone(), side_hits.clone());
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let Ok(n) = s.read(&mut buf).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+                if !path.ends_with(".zip") {
+                    side_hits.fetch_add(1, Relaxed);
+                }
+                let (status, ctype, extra, body) = match routes.get(&path) {
+                    Some((st, ct, ex, b)) => (*st, *ct, ex.clone(), b.clone()),
+                    None if soft_404 => (200, "text/html", String::new(), format!("<html>not here {}</html>", "c".repeat(64)).into_bytes()),
+                    None => (404, "text/plain", String::new(), Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                if s.write_all(head.as_bytes()).await.is_ok() {
+                    let _ = s.write_all(&body).await;
+                }
+            });
+        }
+    });
+    port
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+struct CkServer {
+    port: u16,
+    side_hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn ck_server(e: &Env, data: &Arc<Vec<u8>>, extra: &[(&str, &'static str, &str)], data_headers: &str, soft_404: bool) -> CkServer {
+    let mut routes = Routes::new();
+    routes.insert("/files/app-1.0.zip".to_string(), (200u16, "application/zip", data_headers.to_string(), data.to_vec()));
+    for (path, ctype, body) in extra {
+        routes.insert(path.to_string(), (200u16, *ctype, String::new(), body.as_bytes().to_vec()));
+    }
+    let side_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = e.rt.block_on(serve_paths(Arc::new(routes), soft_404, side_hits.clone()));
+    CkServer { port, side_hits }
+}
+
+fn add_ck(e: &Env, port: u16, find: bool) -> u64 {
+    e.engine.add(AddOptions {
+        checksum: None,
+        checksum_source: None,
+        find_checksum: find,
+        overwrite: false,
+        url: format!("http://127.0.0.1:{port}/files/app-1.0.zip"),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 4,
+        queue_id: None,
+        start: true,
+        size_hint: None,
+        resumable_hint: false,
+        headers: Vec::new(),
+    })
+}
+
+/// Waits for the download to finish and its checksum check (if any) to settle.
+fn wait_checked(e: &Env, id: u64) -> DownloadRecord {
+    wait(e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    // Nothing found leaves no trace, so that case just waits a moment for the local lookup.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let rec = e.engine.items().into_iter().find(|i| i.id == id).unwrap().rec.lock().clone();
+        let settled = if rec.checksum.is_some() { rec.checksum_ok.is_some() } else { !rec.checksum_lookup };
+        if settled || Instant::now() > deadline {
+            return rec;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn checksum_found_in_a_checksum_list() {
+    let e = env("ck-list");
+    let data = Arc::new(pattern(300_000));
+    let sums = format!("{}  other-1.0.zip\n{} *app-1.0.zip\n", "a".repeat(64), sha256_hex(&data));
+    let srv = ck_server(&e, &data, &[("/files/SHA256SUMS", "text/plain", &sums)], "", false);
+    let id = add_ck(&e, srv.port, true);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum.as_deref(), Some(sha256_hex(&data).as_str()));
+    assert_eq!(rec.checksum_source, Some(ChecksumSource::File("SHA256SUMS".into())));
+    assert_eq!(rec.checksum_ok, Some(true));
+    // Starting over clears the result, so the new file is checked again.
+    e.engine.restart(id);
+    std::thread::sleep(Duration::from_millis(50));
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum_ok, Some(true));
+}
+
+#[test]
+fn checksum_mismatch_from_a_file_specific_checksum_file() {
+    let e = env("ck-bad");
+    let data = Arc::new(pattern(200_000));
+    let wrong = format!("{}\n", "b".repeat(64));
+    let srv = ck_server(&e, &data, &[("/files/app-1.0.zip.sha256", "text/plain", &wrong)], "", false);
+    let id = add_ck(&e, srv.port, true);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum_source, Some(ChecksumSource::File("app-1.0.zip.sha256".into())));
+    assert_eq!(rec.checksum_ok, Some(false));
+}
+
+#[test]
+fn checksum_from_server_headers() {
+    let e = env("ck-header");
+    let data = Arc::new(pattern(150_000));
+    let b64 = {
+        use sha2::Digest;
+        let raw = sha2::Sha256::digest(data.as_slice());
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in raw.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    };
+    let srv = ck_server(&e, &data, &[], &format!("Repr-Digest: sha-256=:{b64}:\r\n"), false);
+    let id = add_ck(&e, srv.port, true);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum_source, Some(ChecksumSource::Server));
+    assert_eq!(rec.checksum_ok, Some(true));
+}
+
+#[test]
+fn checksum_not_taken_when_it_cannot_be_tied_to_the_file() {
+    let e = env("ck-none");
+    let data = Arc::new(pattern(100_000));
+    // A list naming only other files, a bare hash in a shared list file, and HTML pages with
+    // hash-like text for every other path.
+    let other = format!("{}  other-1.0.zip\n", "a".repeat(64));
+    let bare = format!("{}\n", "d".repeat(64));
+    let srv = ck_server(
+        &e,
+        &data,
+        &[("/files/SHA256SUMS", "text/plain", &other), ("/files/checksums.txt", "text/plain", &bare)],
+        "",
+        true,
+    );
+    let id = add_ck(&e, srv.port, true);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum, None);
+    assert_eq!(rec.checksum_ok, None);
+}
+
+#[test]
+fn checksum_lookup_off_makes_no_extra_requests() {
+    let e = env("ck-off");
+    let data = Arc::new(pattern(100_000));
+    let sums = format!("{}  app-1.0.zip\n", sha256_hex(&data));
+    // Asked not to look (the dialog's lookup already ran, or the user cleared it)...
+    let srv = ck_server(&e, &data, &[("/files/SHA256SUMS", "text/plain", &sums)], "", false);
+    let id = add_ck(&e, srv.port, false);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum, None);
+    // ...or the setting is off.
+    let mut s = e.engine.settings();
+    s.find_checksums = false;
+    e.engine.update_settings(s);
+    let id = add_ck(&e, srv.port, true);
+    let rec = wait_checked(&e, id);
+    assert_eq!(rec.checksum, None);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(srv.side_hits.load(Relaxed), 0, "no checksum files were asked for");
+}
+
+#[test]
+fn new_download_dialog_lookup_reports_the_checksum() {
+    let e = env("ck-probe");
+    let data = Arc::new(pattern(100_000));
+    let sums = format!("SHA256 (app-1.0.zip) = {}\n", sha256_hex(&data));
+    let srv = ck_server(&e, &data, &[("/files/CHECKSUMS", "text/plain", &sums)], "", false);
+    let url = format!("http://127.0.0.1:{}/files/app-1.0.zip", srv.port);
+    let slot = Arc::new(Mutex::new(ProbeState::Idle));
+    let lookup = Arc::new(Mutex::new(ChecksumLookup::Idle));
+    e.engine.probe(url.clone(), Vec::new(), slot.clone(), lookup.clone());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !matches!(&*lookup.lock(), ChecksumLookup::Done(..)) {
+        assert!(Instant::now() < deadline, "lookup timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*lookup.lock(), ChecksumLookup::Done(url, Some((sha256_hex(&data), ChecksumSource::File("CHECKSUMS".into())))));
+}
+
+/// Live check against real sites (GitHub's asset digest, Node.js's SHASUMS256.txt, Ubuntu's
+/// SHA256SUMS): `cargo test --release live_checksum_lookup -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_checksum_lookup() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let client = reqwest::Client::builder().user_agent(concat!("ByteRush/", env!("CARGO_PKG_VERSION"))).build().unwrap();
+    for url in [
+        "https://github.com/smirsyad/byterush/releases/download/v0.2.2/ByteRush-0.2.2-windows-x64.zip",
+        "https://nodejs.org/dist/v22.11.0/node-v22.11.0-x64.msi",
+        "https://releases.ubuntu.com/24.04/ubuntu-24.04.3-desktop-amd64.iso",
+        "https://example.com/nothing-here.zip",
+    ] {
+        let t = Instant::now();
+        let found = rt.block_on(crate::checksum::lookup(&client, url, &[], GITHUB_API));
+        println!("{url}\n  -> {found:?} ({} ms)", t.elapsed().as_millis());
+    }
+}
+
+#[test]
+fn progress_file_is_applied_on_load_and_cleared_by_a_full_save() {
+    let e = env("progress");
+    let id = e.engine.add(AddOptions {
+        checksum: None,
+        checksum_source: None,
+        find_checksum: false,
+        overwrite: false,
+        url: "http://127.0.0.1:9/files/big.bin".into(),
+        file_name: None,
+        save_dir: e.dir.clone(),
+        connections: 2,
+        queue_id: None,
+        start: false,
+        size_hint: Some(200),
+        resumable_hint: true,
+        headers: Vec::new(),
+    });
+    e.engine.0.save();
+    let state = e.dir.join("state.json");
+    let progress = e.dir.join(PROGRESS_FILE);
+    std::fs::write(&progress, format!(r#"{{"{id}":[{{"start":0,"end":100,"downloaded":60}},{{"start":100,"end":200,"downloaded":10}}]}}"#)).unwrap();
+    let again = Engine::with_data_file(e.rt.handle().clone(), state.clone());
+    let rec = again.items().into_iter().find(|i| i.id == id).unwrap().rec.lock().clone();
+    assert_eq!(rec.downloaded(), 70);
+    // Looked up through the id index.
+    assert!(again.0.find(id).is_some());
+    again.0.save();
+    assert!(!progress.exists(), "a full save makes the progress file redundant");
+}
+
+#[test]
+fn portable_marker_moves_the_data_folder() {
+    let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let marker = exe_dir.join("portable.txt");
+    std::fs::write(&marker, "").unwrap();
+    let found = portable_dir();
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(found, Some(exe_dir.join("data")));
+    assert_eq!(portable_dir(), None);
 }

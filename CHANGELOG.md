@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 (2026-12-01)
+
+- **Checksums found automatically** (Settings → General, on by default): when you add a download, ByteRush looks for the checksum its site publishes (in the server's headers, in checksum files such as `SHA256SUMS` or `file.iso.sha256` next to the download, or GitHub's SHA-256 for release assets) and checks the finished file against it. The New download dialog fills it in and says where it came from. A hash is only used when it clearly belongs to the file, and the lookups go only to the download's own server (and GitHub), without your cookies.
+- **Checksums from the download page** (browser extension 0.1.2): when you send one link from a page that shows its hash next to the link or on a line naming the file, the New download dialog fills it in ("SHA-256 from the download page"). Only that hash is sent to ByteRush; if the page lists several and it can't tell which is this file's, nothing is used.
+- **Speed limit at set times** (Settings → Network): a limit for certain hours and days, for example while you work. With the overall limit on too, the lower one applies; the status bar says "limit 2 MB/s until 18:00".
+- **Folder names for sort by type** (Settings → General): name the Video, Music, Documents… folders yourself, for example "Videos".
+- **Details panel tabs**: **Connections** lists each part (range, progress, state) and **Log** shows what happened to the download this session: when it started, how it was split, retries and their errors, throttling, checksum and virus-scan results.
+- **Portable mode**: an empty file named `portable` next to `ByteRush.exe` keeps all data in a `data` folder beside it, for USB sticks. Settings → About says when it's on.
+- **Screen readers**: the list rows ("file, status, 45%"), toolbar, sidebar, status bar, settings switches and choices, and notification buttons now have names and states for Narrator and NVDA.
+- Saving is lighter with a long history: while downloads run, only their progress is written (to a small separate file) every 15 s instead of the whole list, and looking up a download no longer scans the list.
+- **Checksum results stay visible**: finished downloads show "✔ SHA-256 verified" or "Checksum doesn't match" under their name, and the details panel shows what the file was checked against (hover for the expected hash). A mismatch notification explains where the expected checksum came from and offers **Download again** and **Delete with file**.
+
 ## 0.2.2 (2026-11-30)
 
 - **Resume when the connection is back** (Settings → General, on by default): downloads that stopped because the network went away continue on their own once their server is reachable again.

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod checksum;
 mod dropzone;
 mod engine;
 mod i18n;

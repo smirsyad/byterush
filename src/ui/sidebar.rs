@@ -123,6 +123,7 @@ impl App {
         let painter = ui.painter().with_clip_rect(full.intersect(ui.clip_rect()));
         let resp = ui.interact(full, id, Sense::click());
         let selected = self.filter == item.filter;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, format!("{}, {}", item.label, item.count)));
         let hover = anim::bool_anim(&ctx, id.with("h"), resp.hovered(), 18.0);
         let s = anim::bool_anim(&ctx, id.with("s"), selected, 14.0);
         let alpha = shown;
@@ -222,6 +223,7 @@ fn section(ui: &mut Ui, pal: &Palette, title: &str, action_tip: Option<&str>, na
     let br = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(22.0, 22.0));
     let id = Id::new(("section_btn", title));
     let resp = ui.interact(br, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
     let h = anim::bool_anim(ui.ctx(), id.with("h"), resp.hovered(), 16.0);
     let painter = ui.painter();
     painter.rect_filled(br, 6.0, fade(pal.row_hover, h * 1.6));

@@ -114,7 +114,7 @@
 
       <h2>Summary</h2>
       <p class="summary">
-        ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Apart from the downloads themselves, the app’s only contact with the internet is checking GitHub for updates, which you can turn off. Nothing about you is sent to us or to anyone else, and nothing is sold or shared.
+        ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Apart from the downloads themselves, the app contacts the internet only to check GitHub for updates and to look for the checksums sites publish for your downloads; you can turn both off. Nothing about you is sent to us or to anyone else, and nothing is sold or shared.
       </p>
 
       <h2>What the extension handles</h2>
@@ -125,7 +125,7 @@
         <li>your browser’s user agent;</li>
         <li>the cookies of the site the link belongs to, only for a single link, and only when “Share the site’s cookies with ByteRush” is on (it can be turned off in the extension’s options).</li>
       </ul>
-      <p>When you choose “Download all links on this page…”, the extension reads the link addresses on that page and sends the ones matching your file types. It does not read anything else on the page.</p>
+      <p>When you choose “Download all links on this page…”, the extension reads the link addresses on that page and sends the ones matching your file types. When it sends a single link (a captured download or “Download link with ByteRush”), it also looks on that page for a checksum shown next to the link or on a line naming the file, and sends only that checksum, so the app can check the finished file. It does not send anything else from the page.</p>
       <p>The extension stores its settings in your browser’s local storage: the app port, whether capture is on, file types, the size threshold, excluded sites and the cookie-sharing choice.</p>
 
       <h2>What the app does with it</h2>
@@ -137,8 +137,17 @@
       </ul>
       <p>If you use <strong>Export</strong> (Settings → General), the app writes your download list, queues, settings and usage counts to the file you choose. Downloads that haven’t finished may include their site cookies in that file, so keep it private.</p>
 
+      <h2>Finding checksums</h2>
+      <p>When “Find checksums automatically” is on (Settings → General), the app looks for the checksum a download’s site publishes, so it can check the finished file:</p>
+      <ul>
+        <li>it reads checksum headers the server already sends with the download;</li>
+        <li>it asks the download’s own server for a few standard checksum files in the same folder (for example <code>SHA256SUMS</code> or <code>file.iso.sha256</code>);</li>
+        <li>for a file from a GitHub release, it asks GitHub’s API (<code>api.github.com</code>) for the checksum GitHub publishes for that file.</li>
+      </ul>
+      <p>These requests go only to the server the download comes from, and to GitHub for GitHub downloads. They carry no cookies or browser headers, only the app’s name and version as the user agent. What they find is saved with the download on your computer.</p>
+
       <h2>Update checks (GitHub)</h2>
-      <p>The app’s releases are published on GitHub. The app contacts GitHub (<code>api.github.com</code> and <code>github.com</code>) only:</p>
+      <p>The app’s releases are published on GitHub. For updates, the app contacts GitHub (<code>api.github.com</code> and <code>github.com</code>) only:</p>
       <ul>
         <li>to check for a newer version when it starts and once a day, when “Check for updates automatically” is on (Settings → About; you can turn it off);</li>
         <li>when you click <strong>Changelog</strong> in Settings → About, to show the release notes;</li>
@@ -152,14 +161,14 @@
       <h2>What we don’t do</h2>
       <ul>
         <li>No analytics, telemetry, advertising or tracking.</li>
-        <li>No accounts, and no data about you sent to the developer or third parties (the update requests above carry only the app’s version).</li>
+        <li>No accounts, and no data about you sent to the developer or third parties (the update and checksum requests above carry only the app’s version).</li>
         <li>No sale or transfer of data, and no use of data for anything other than your downloads.</li>
       </ul>
 
       <h2>Your control</h2>
       <ul>
         <li>Turn download capture or cookie sharing off at any time in the extension’s options.</li>
-        <li>Turn off update checks in the app (Settings → About), and leave clipboard links and virus scanning off (Settings → General).</li>
+        <li>Turn off update checks (Settings → About) and checksum lookups (Settings → General) in the app, and leave clipboard links and virus scanning off (Settings → General).</li>
         <li>Add sites the extension should never capture from.</li>
         <li>Remove downloads, and their saved details, in the app at any time, or uninstall the extension and app to remove everything they stored.</li>
       </ul>

@@ -42,8 +42,13 @@ function notify(title, message) {
   } catch {}
 }
 
-async function handoff(urls, { name, referrer } = {}) {
-  const res = await BR.send({ urls, name, referrer });
+async function handoff(urls, { name, referrer, tabId } = {}) {
+  // One link from a known page: look on that page for the checksum it publishes for the file.
+  let checksum = null;
+  if (urls.length === 1 && tabId !== undefined && tabId >= 0) {
+    checksum = await pageChecksum(tabId, urls[0], name).catch(() => null);
+  }
+  const res = await BR.send({ urls, name, referrer, checksum });
   if (res.ok) {
     flashBadge("✓", "#5B7CFF");
   } else {
@@ -79,7 +84,8 @@ async function takeOver(item) {
     await chrome.downloads.erase({ id: item.id });
   } catch {}
 
-  const res = await handoff([url], { name: BR.baseName(item.filename), referrer: item.referrer });
+  const tabId = await tabFor(item.referrer);
+  const res = await handoff([url], { name: BR.baseName(item.filename), referrer: item.referrer, tabId });
   if (!res.ok) {
     // Give the download back to the browser so nothing is lost.
     markPassThrough(url);
@@ -133,7 +139,7 @@ if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(createMenus);
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const referrer = info.pageUrl || (tab && tab.url);
   if (info.menuItemId === "br-link" && info.linkUrl) {
-    handoff([info.linkUrl], { referrer });
+    handoff([info.linkUrl], { referrer, tabId: tab && tab.id });
   } else if (info.menuItemId === "br-media" && info.srcUrl) {
     handoff([info.srcUrl], { referrer });
   } else if (info.menuItemId === "br-all" && tab && tab.id !== undefined) {
@@ -145,6 +151,90 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     handoff(links, { referrer });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Checksums shown on the download page
+// ---------------------------------------------------------------------------
+
+/** The tab showing `pageUrl` (a captured download's referrer), if one is open. */
+async function tabFor(pageUrl) {
+  if (!pageUrl) return undefined;
+  try {
+    const tabs = await chrome.tabs.query({});
+    const exact = tabs.filter((t) => t.url === pageUrl);
+    const t = exact.find((t) => t.active) || exact[0];
+    return t ? t.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Looks on the page in `tabId` for a checksum that clearly belongs to the file at `linkUrl`:
+ * one next to the link itself (in its table row, list item or a small block around it), or on
+ * a line that names the file. Several different hashes there means it can't tell which one is
+ * this file's, so it gives up. Only the hash (or nothing) comes back; the page's text stays in
+ * the page.
+ */
+async function pageChecksum(tabId, linkUrl, fileName) {
+  const run = chrome.scripting.executeScript({
+    target: { tabId },
+    args: [linkUrl, fileName || ""],
+    func: (linkUrl, fileName) => {
+      const HEX = /\b(?:[0-9a-f]{128}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b/gi;
+      const strip = (u) => u.split(/[?#]/)[0];
+      const lastPart = (u) => {
+        try {
+          return decodeURIComponent(strip(u).split("/").pop() || "");
+        } catch {
+          return "";
+        }
+      };
+      const name = fileName || lastPart(linkUrl);
+      const hashes = (text) => [...new Set((text.match(HEX) || []).map((h) => h.toLowerCase()))];
+      // The strongest kind of hash found, if there is exactly one of it; null if none; false
+      // if several (ambiguous).
+      const pick = (list) => {
+        for (const len of [128, 64, 40, 32]) {
+          const of = list.filter((h) => h.length === len);
+          if (of.length === 1) return of[0];
+          if (of.length > 1) return false;
+        }
+        return null;
+      };
+      // 1. Next to the link.
+      const lower = name.toLowerCase();
+      const anchors = [...document.querySelectorAll("a[href]")].filter((a) => {
+        const href = strip(a.href);
+        return href === strip(linkUrl) || (lower && lastPart(href).toLowerCase() === lower);
+      });
+      for (const a of anchors) {
+        let el = a;
+        for (let depth = 0; depth < 5 && el && el !== document.body; depth++) {
+          const text = el.innerText || "";
+          if (text.length > 4000) break;
+          const found = pick(hashes(text));
+          if (found) return found;
+          if (found === false) break;
+          el = el.parentElement;
+        }
+      }
+      // 2. A line naming the file (a checksum listing, or a table row's text).
+      if (lower) {
+        const esc = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const named = new RegExp("(^|[^\\w.-])" + esc + "($|[^\\w.-])", "i");
+        const lines = (document.body.innerText || "").split("\n").filter((l) => named.test(l));
+        const found = pick([...new Set(lines.flatMap(hashes))]);
+        if (found) return found;
+      }
+      return null;
+    },
+  });
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
+  const result = await Promise.race([run, timeout]);
+  const hash = Array.isArray(result) && result[0] ? result[0].result : null;
+  return typeof hash === "string" ? hash : null;
+}
 
 // ---------------------------------------------------------------------------
 // Page link collection (used by the context menu and the popup)

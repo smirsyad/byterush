@@ -149,6 +149,29 @@ pub struct DownloadRecord {
     /// Result of that check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum_ok: Option<bool>,
+    /// Where `checksum` was found (None: typed in by the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_source: Option<ChecksumSource>,
+    /// The finished file is being hashed right now.
+    #[serde(skip)]
+    pub checksum_checking: bool,
+    /// No checksum yet, and ByteRush may still find one (from the server's headers or a
+    /// published checksum file). Not saved: after a restart, no new lookups start.
+    #[serde(skip)]
+    pub checksum_lookup: bool,
+}
+
+/// Where a download's expected checksum came from when ByteRush found it by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ChecksumSource {
+    /// The server's own headers on the download.
+    Server,
+    /// The SHA-256 GitHub publishes for a release asset.
+    GitHub,
+    /// A checksum file next to the download (its name, e.g. "SHA256SUMS").
+    File(String),
+    /// Shown on the page the link came from (found by the browser extension).
+    Page,
 }
 
 /// Extra request headers, e.g. a browser session's cookie and referer.
@@ -366,6 +389,59 @@ pub struct Settings {
     pub replace_existing: bool,
     /// Scan finished downloads with Microsoft Defender.
     pub scan_downloads: bool,
+    /// Look for a download's published checksum (server headers, GitHub, checksum files next to
+    /// it) and check the file against it when it finishes.
+    pub find_checksums: bool,
+    /// A speed limit for set hours (e.g. while you work). With the overall limit on too, the
+    /// lower one applies.
+    pub timed_limit: TimedLimit,
+    /// Folder names for "sort by type", by the default name ("Video" → "Videos"). Missing or
+    /// empty: the default.
+    pub type_folders: std::collections::BTreeMap<String, String>,
+}
+
+/// A speed limit that applies at set hours on set days.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimedLimit {
+    pub enabled: bool,
+    pub from_h: u8,
+    pub from_m: u8,
+    pub to_h: u8,
+    pub to_m: u8,
+    pub kbps: u64,
+    /// Monday first. For hours past midnight (22:00–06:00), the day it starts on.
+    pub days: [bool; 7],
+}
+
+impl Default for TimedLimit {
+    fn default() -> Self {
+        Self { enabled: false, from_h: 9, from_m: 0, to_h: 18, to_m: 0, kbps: 2048, days: [true, true, true, true, true, false, false] }
+    }
+}
+
+impl TimedLimit {
+    /// Whether it applies at `minute` of the day (0–1439) on weekday `day` (Monday = 0).
+    pub fn active_at(&self, day: usize, minute: u16) -> bool {
+        let from = self.from_h as u16 * 60 + self.from_m as u16;
+        let to = self.to_h as u16 * 60 + self.to_m as u16;
+        if !self.enabled || from == to {
+            return false;
+        }
+        if from < to {
+            self.days[day % 7] && minute >= from && minute < to
+        } else {
+            // Past midnight: the evening part counts for today, the morning part for yesterday.
+            (self.days[day % 7] && minute >= from) || (self.days[(day + 6) % 7] && minute < to)
+        }
+    }
+
+    /// Whether it applies right now (local time).
+    pub fn active_now(&self) -> bool {
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        self.active_at(now.weekday().num_days_from_monday() as usize, (now.hour() * 60 + now.minute()) as u16)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,6 +502,9 @@ impl Default for Settings {
             on_battery: PowerAction::Continue,
             replace_existing: false,
             scan_downloads: false,
+            find_checksums: true,
+            timed_limit: TimedLimit::default(),
+            type_folders: Default::default(),
         }
     }
 }
@@ -434,10 +513,18 @@ impl Settings {
     /// Where a new download named `file_name` goes by default: the download folder, or with
     /// "sort by type" on, its type's subfolder.
     pub fn folder_for(&self, file_name: &str) -> PathBuf {
-        match Category::from_file_name(file_name).folder() {
+        match self.type_folder(Category::from_file_name(file_name)) {
             Some(sub) if self.sort_by_type => self.download_dir.join(sub),
             _ => self.download_dir.clone(),
         }
+    }
+
+    /// The subfolder "sort by type" uses for `cat`: the user's name for it, or the default.
+    /// None for Other, which stays in the download folder.
+    pub fn type_folder(&self, cat: Category) -> Option<String> {
+        let default = cat.folder()?;
+        let custom = self.type_folders.get(default).map(|n| n.trim()).filter(|n| !n.is_empty()).map(crate::util::sanitize_filename);
+        Some(custom.unwrap_or_else(|| default.to_string()))
     }
 }
 
@@ -458,5 +545,32 @@ mod tests {
         // Unknown types and names without an extension stay in the download folder.
         assert_eq!(s.folder_for("data.xyz"), base);
         assert_eq!(s.folder_for("download"), base);
+    }
+
+    #[test]
+    fn timed_limit_hours() {
+        let mut t = TimedLimit { enabled: true, ..TimedLimit::default() }; // weekdays 09:00–18:00
+        assert!(t.active_at(0, 9 * 60));
+        assert!(t.active_at(4, 17 * 60 + 59));
+        assert!(!t.active_at(0, 18 * 60));
+        assert!(!t.active_at(5, 12 * 60)); // Saturday
+        // Overnight on Friday: Friday evening and Saturday morning.
+        (t.from_h, t.to_h, t.days) = (22, 6, [false, false, false, false, true, false, false]);
+        assert!(t.active_at(4, 23 * 60));
+        assert!(t.active_at(5, 5 * 60));
+        assert!(!t.active_at(4, 5 * 60));
+        assert!(!t.active_at(5, 23 * 60));
+        t.enabled = false;
+        assert!(!t.active_at(4, 23 * 60));
+    }
+
+    #[test]
+    fn custom_type_folders() {
+        let mut s = Settings { download_dir: PathBuf::from("D:/dl"), sort_by_type: true, ..Settings::default() };
+        s.type_folders.insert("Video".into(), "Videos".into());
+        s.type_folders.insert("Music".into(), "  ".into());
+        assert_eq!(s.folder_for("a.mp4"), PathBuf::from("D:/dl").join("Videos"));
+        assert_eq!(s.folder_for("a.mp3"), PathBuf::from("D:/dl").join("Music"));
+        assert_eq!(s.type_folder(Category::Other), None);
     }
 }

@@ -106,6 +106,8 @@ pub struct App {
     pub(crate) toasts: Toasts,
     pub(crate) details_open: bool,
     pub(crate) details_id: Option<u64>,
+    /// Details panel tab: 0 Info, 1 Connections, 2 Log.
+    pub(crate) details_tab: usize,
     pal: Option<Palette>,
     applied_pal: Option<Palette>,
     japanese_fonts: Option<bool>,
@@ -260,6 +262,7 @@ impl App {
             toasts: Toasts::default(),
             details_open: true,
             details_id: None,
+            details_tab: 0,
             pal: None,
             applied_pal: None,
             japanese_fonts: None,
@@ -517,11 +520,18 @@ impl App {
                     };
                     self.toasts.push(tr(key), ToastKind::Info, now);
                 }
-                Event::ChecksumChecked { name, ok } => {
+                Event::ChecksumChecked { id, name, ok, algo, source } => {
+                    let what = super::dialogs::checksum_what(algo, source.as_ref());
                     if ok {
                         self.toasts.push(trf("toast.checksum_ok", &[("name", &name)]), ToastKind::Success, now);
+                        self.toasts.set_detail(what);
                     } else {
-                        self.toasts.push(trf("toast.checksum_bad", &[("name", &name)]), ToastKind::Error, now);
+                        let actions = vec![
+                            (tr("menu.again").to_string(), ToastAction::Restart(id)),
+                            (tr("menu.delete").to_string(), ToastAction::AskDelete(id)),
+                        ];
+                        self.toasts.push_with(trf("toast.checksum_bad", &[("name", &name)]), ToastKind::Error, now, actions);
+                        self.toasts.set_detail(trf("toast.checksum_bad_sub", &[("what", &what)]));
                         if desktop {
                             crate::notify::show(tr("notif.checksum_bad").into(), name);
                         }
@@ -558,10 +568,15 @@ impl App {
                 Event::SchedulerStopped(name) => {
                     self.toasts.push(trf("toast.sched_stopped", &[("name", &name)]), ToastKind::Info, now)
                 }
-                Event::AddRequest { urls, name, headers } => {
+                Event::AddRequest { urls, name, headers, checksum } => {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    let fresh = !self.add_dialog.as_ref().is_some_and(|d| d.open);
                     self.open_add(urls.join("\n"), name, headers);
+                    // The page's checksum belongs to this one link, so only a new dialog takes it.
+                    if let (true, Some(hash), Some(d)) = (fresh, checksum, self.add_dialog.as_mut()) {
+                        d.set_found_checksum(hash, crate::model::ChecksumSource::Page);
+                    }
                 }
             }
         }
@@ -816,6 +831,13 @@ impl App {
     }
 
     fn apply_actions(&mut self, ctx: &Context, cache: &RowCache, now: f64) {
+        // egui runs a frame twice when a pass asks to be discarded (e.g. something new laid out
+        // for the first time), with the same input: the clicks come again in the next pass.
+        // Acting on both would toggle things twice (the details panel wouldn't reopen).
+        if ctx.will_discard() {
+            self.actions.clear();
+            return;
+        }
         let find = |id: u64| cache.row(id);
         for action in std::mem::take(&mut self.actions) {
             match action {
@@ -908,6 +930,8 @@ impl App {
                             size_hint: if single { req.size } else { None },
                             resumable_hint: single && req.resumable,
                             checksum: if single { req.checksum.clone() } else { None },
+                            checksum_source: if single { req.checksum_source.clone() } else { None },
+                            find_checksum: req.find_checksum,
                             overwrite: req.overwrite,
                             headers: req.headers.clone(),
                         });
@@ -1231,6 +1255,8 @@ impl eframe::App for App {
                     }
                 }
                 ToastAction::OpenFile(id) => self.actions.push(Action::OpenFile(id)),
+                ToastAction::Restart(id) => self.actions.push(Action::Restart(vec![id])),
+                ToastAction::AskDelete(id) => self.actions.push(Action::AskDelete(vec![id], true)),
                 ToastAction::OpenFolder(id) => self.actions.push(Action::OpenFolder(id)),
                 ToastAction::ShowCompleted => {
                     self.filter = Filter::Completed;

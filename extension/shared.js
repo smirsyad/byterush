@@ -50,7 +50,7 @@ const BR = {
    * Sends links to the app, which opens its "New download" dialog.
    * Returns {ok: true, accepted} or {ok: false, error}.
    */
-  async send({ urls, name, referrer }) {
+  async send({ urls, name, referrer, checksum }) {
     const s = await BR.settings();
     const list = [...new Set(urls.filter((u) => /^https?:\/\//i.test(u)))];
     if (!list.length) return { ok: false, error: "No downloadable links" };
@@ -63,6 +63,8 @@ const BR = {
     }
     const body = { urls: list, headers };
     if (name && list.length === 1) body.name = name;
+    // A checksum the download page shows for this file (see pageChecksum in background.js).
+    if (checksum && list.length === 1) body.checksum = checksum;
     try {
       const res = await fetch(`${BR.base(s.port)}/add`, {
         method: "POST",

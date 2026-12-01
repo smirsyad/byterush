@@ -1,7 +1,8 @@
 use super::anim::{self, fade, lerp_color};
 use super::theme::{self, Palette};
 use super::widgets::{self, paint_text, Kind};
-use crate::engine::{Engine, IntegrationState, ProbeState, ReleasesState, UpdateState};
+use crate::engine::{ChecksumLookup, Engine, IntegrationState, ProbeState, ReleasesState, UpdateState};
+use crate::model::ChecksumSource;
 use crate::i18n::{tr, trf, Language};
 use crate::model::*;
 use crate::util;
@@ -110,6 +111,10 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine, changelo
     });
     ui.add_space(10.0);
     ui.label(RichText::new(tr("about.tagline")).color(pal.text));
+    if let Some(dir) = crate::engine::portable_dir() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(trf("about.portable", &[("folder", &dir.display())])).size(12.0).color(pal.text_dim));
+    }
     ui.add_space(10.0);
     // Updates: state of the last check, a button, and the automatic check switch.
     ui.horizontal(|ui| {
@@ -223,7 +228,10 @@ fn toggle_row(ui: &mut Ui, pal: &Palette, title: &str, sub: &str, value: &mut bo
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0); // clear of the scroll bar
-            if widgets::toggle(ui, pal, value).changed() {
+            let r = widgets::toggle(ui, pal, value);
+            let on = *value;
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, title));
+            if r.changed() {
                 changed = true;
             }
         });
@@ -260,6 +268,10 @@ pub struct AddRequest {
     pub sort: Option<Settings>,
     /// Expected checksum of a single link's file (normalized), if one was given.
     pub checksum: Option<String>,
+    /// Where that checksum was found (None: typed in).
+    pub checksum_source: Option<ChecksumSource>,
+    /// Without a checksum, the engine may look for a published one.
+    pub find_checksum: bool,
     /// Replace a file of the same name in the folder (else keep both, renaming the new one).
     pub overwrite: bool,
 }
@@ -293,7 +305,29 @@ pub struct AddDialog {
     /// The links last checked against the list, and the downloads that already have them.
     dups: (String, Vec<(u64, String)>),
     checksum: String,
+    /// Looking for the link's published checksum.
+    lookup: Arc<Mutex<ChecksumLookup>>,
+    /// The checksum filled in from that lookup, and where it was found.
+    checksum_auto: Option<(String, ChecksumSource)>,
+    /// The user emptied the filled-in checksum: don't fill or look again.
+    checksum_cleared: bool,
     overwrite: bool,
+}
+
+/// How an expected checksum is described: "SHA-256 from SHA256SUMS", "MD5 you entered".
+pub(crate) fn checksum_what(algo: &str, source: Option<&ChecksumSource>) -> String {
+    match source {
+        None => trf("ck.typed", &[("algo", &algo)]),
+        Some(s) => {
+            let src = match s {
+                ChecksumSource::Server => tr("ck.server").to_string(),
+                ChecksumSource::GitHub => "GitHub".to_string(),
+                ChecksumSource::File(f) => f.clone(),
+                ChecksumSource::Page => tr("ck.page").to_string(),
+            };
+            trf("ck.from", &[("algo", &algo), ("source", &src)])
+        }
+    }
 }
 
 fn parse_urls(text: &str) -> Vec<String> {
@@ -325,7 +359,18 @@ impl AddDialog {
             sort: s.sort_by_type.then(|| s.clone()),
             dups: (String::new(), Vec::new()),
             checksum: String::new(),
+            lookup: Arc::new(Mutex::new(ChecksumLookup::Idle)),
+            checksum_auto: None,
+            checksum_cleared: false,
             overwrite: s.replace_existing,
+        }
+    }
+
+    /// A checksum found before the dialog looked (the download page's, from the extension).
+    pub fn set_found_checksum(&mut self, hash: String, source: ChecksumSource) {
+        if self.checksum.trim().is_empty() {
+            self.checksum = hash.clone();
+            self.checksum_auto = Some((hash, source));
         }
     }
 
@@ -336,11 +381,20 @@ impl AddDialog {
         self.urls.push_str(text);
     }
 
-    fn build(&self, urls: &[String], start: bool, probe: &ProbeState) -> AddResult {
+    fn build(&self, urls: &[String], start: bool, probe: &ProbeState, lookup: &ChecksumLookup) -> AddResult {
         let (size, resumable) = match probe {
             ProbeState::Done(u, Ok(info)) if urls.len() == 1 && *u == urls[0] => (info.size, info.resumable),
             _ => (None, false),
         };
+        let checksum = if urls.len() == 1 { util::parse_checksum(&self.checksum) } else { None };
+        let checksum_source = match (&checksum, &self.checksum_auto) {
+            (Some(c), Some((h, s))) if c == h => Some(s.clone()),
+            _ => None,
+        };
+        // Several links: each is looked up after it's added. One link: only if the dialog's
+        // own lookup hasn't finished (and the user didn't clear what it found).
+        let find_checksum = urls.len() > 1
+            || (checksum.is_none() && !self.checksum_cleared && !matches!(lookup, ChecksumLookup::Done(u, _) if *u == urls[0]));
         AddResult::Add(AddRequest {
             urls: urls.to_vec(),
             name: (urls.len() == 1 && !self.name.trim().is_empty()).then(|| self.name.trim().to_string()),
@@ -352,7 +406,9 @@ impl AddDialog {
             resumable,
             headers: self.headers.clone(),
             sort: self.sort.clone(),
-            checksum: if urls.len() == 1 { util::parse_checksum(&self.checksum) } else { None },
+            checksum,
+            checksum_source,
+            find_checksum,
             overwrite: self.overwrite,
         })
     }
@@ -361,10 +417,26 @@ impl AddDialog {
         let now = ctx.input(|i| i.time);
         let urls = parse_urls(&self.urls);
         if urls.len() == 1 && urls[0] != self.probed_for && now - self.last_edit > 0.45 {
+            // A checksum found for the previous link doesn't belong to this one (the first link
+            // keeps one handed over with it).
+            let first = self.probed_for.is_empty();
             self.probed_for = urls[0].clone();
-            engine.probe(urls[0].clone(), self.headers.clone(), self.probe.clone());
+            if let Some((h, _)) = self.checksum_auto.take_if(|_| !first) {
+                if self.checksum.trim().eq_ignore_ascii_case(&h) {
+                    self.checksum.clear();
+                }
+            }
+            self.checksum_cleared = false;
+            engine.probe(urls[0].clone(), self.headers.clone(), self.probe.clone(), self.lookup.clone());
         }
         let probe = self.probe.lock().clone();
+        let lookup = self.lookup.lock().clone();
+        if let ChecksumLookup::Done(u, Some(found)) = &lookup {
+            if urls.len() == 1 && *u == urls[0] && self.checksum.trim().is_empty() && !self.checksum_cleared && self.checksum_auto.is_none() {
+                self.checksum = found.0.clone();
+                self.checksum_auto = Some(found.clone());
+            }
+        }
         if let ProbeState::Done(u, Ok(info)) = &probe {
             if urls.len() == 1 && *u == urls[0] && !self.name_edited {
                 if let Some(n) = &info.file_name {
@@ -382,7 +454,7 @@ impl AddDialog {
                 [url] => {
                     let name = Some(self.name.trim()).filter(|n| !n.is_empty()).map(String::from).or_else(|| util::filename_from_url(url));
                     let name = name.unwrap_or_default();
-                    sorted_into = Category::from_file_name(&name).folder();
+                    sorted_into = s.type_folder(Category::from_file_name(&name));
                     s.folder_for(&name)
                 }
                 _ => s.download_dir.clone(),
@@ -445,9 +517,20 @@ impl AddDialog {
                     self.name_edited = true;
                 }
                 field_label(ui, pal, tr("add.checksum"));
-                ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint")));
-                if !self.checksum.trim().is_empty() && util::parse_checksum(&self.checksum).is_none() {
+                let r = ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint")));
+                if r.changed() && self.checksum.trim().is_empty() && self.checksum_auto.is_some() {
+                    self.checksum_cleared = true;
+                }
+                let parsed = util::parse_checksum(&self.checksum);
+                if !self.checksum.trim().is_empty() && parsed.is_none() {
                     ui.label(RichText::new(tr("add.checksum_bad")).size(12.0).color(pal.danger));
+                } else if let (Some(p), Some((h, src))) = (&parsed, &self.checksum_auto) {
+                    if p == h {
+                        let what = checksum_what(crate::checksum::algo_name(h), Some(src));
+                        ui.label(RichText::new(trf("add.checksum_found", &[("what", &what)])).size(12.0).color(pal.success));
+                    }
+                } else if self.checksum.trim().is_empty() && matches!(&lookup, ChecksumLookup::Looking(u) if urls.first() == Some(u)) {
+                    ui.label(RichText::new(tr("add.checksum_looking")).size(12.0).color(pal.text_faint));
                 }
             }
             field_label(ui, pal, tr("add.save_to"));
@@ -505,10 +588,10 @@ impl AddDialog {
                     let can = !urls.is_empty() && !self.dir.trim().is_empty() && checksum_ok;
                     let submit = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
                     if widgets::button(ui, pal, &format!("⬇  {}", tr("add.download")), Kind::Primary, can).clicked() || (submit && can) {
-                        result = self.build(&urls, true, &probe);
+                        result = self.build(&urls, true, &probe, &lookup);
                     }
                     if widgets::button(ui, pal, tr("add.to_queue"), Kind::Secondary, can).clicked() {
-                        result = self.build(&urls, false, &probe);
+                        result = self.build(&urls, false, &probe, &lookup);
                     }
                     if widgets::button(ui, pal, tr("add.cancel"), Kind::Ghost, true).clicked() {
                         result = AddResult::Cancel;
@@ -727,6 +810,34 @@ impl SettingsDialog {
         });
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.sort_type"), tr("set.sort_type_sub"), &mut self.s.sort_by_type);
+        let reveal = anim::bool_anim(ui.ctx(), Id::new("type_folders_reveal"), self.s.sort_by_type, 12.0);
+        if reveal > 0.01 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(reveal);
+                if !self.s.sort_by_type {
+                    ui.disable();
+                }
+                ui.label(RichText::new(tr("set.folder_names")).size(12.0).color(pal.text_dim));
+                // Two per line: the category's name, then its folder name (hint: the default).
+                let cats: Vec<Category> = Category::ALL.into_iter().filter(|c| c.folder().is_some()).collect();
+                for pair in cats.chunks(2) {
+                    ui.horizontal(|ui| {
+                        for cat in pair {
+                            let default = cat.folder().unwrap_or_default();
+                            ui.allocate_ui_with_layout(vec2(92.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_width(92.0);
+                                ui.add(egui::Label::new(RichText::new(cat.label()).size(12.0).color(pal.text_faint)).truncate());
+                            });
+                            let name = self.s.type_folders.entry(default.to_string()).or_default();
+                            ui.add(TextEdit::singleline(name).hint_text(default).desired_width(140.0));
+                            ui.add_space(12.0);
+                        }
+                    });
+                }
+                // Empty entries mean "the default"; they aren't kept.
+                self.s.type_folders.retain(|_, v| !v.trim().is_empty());
+            });
+        }
         ui.add_space(8.0);
         field_label(ui, pal, tr("set.connections"));
         ui.add(Slider::new(&mut self.s.connections, 1..=32));
@@ -771,6 +882,8 @@ impl SettingsDialog {
         }
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.scan"), tr("set.scan_sub"), &mut self.s.scan_downloads);
+        ui.add_space(6.0);
+        toggle_row(ui, pal, tr("set.find_ck"), tr("set.find_ck_sub"), &mut self.s.find_checksums);
         // Back up / move to another PC.
         ui.add_space(10.0);
         field_label(ui, pal, tr("set.backup"));
@@ -822,6 +935,46 @@ impl SettingsDialog {
                     for (label, v) in [("512 KB/s", 512), ("2 MB/s", 2048), ("10 MB/s", 10240)] {
                         if widgets::chip(ui, pal, Id::new(("preset", v)), label, self.s.speed_limit_kbps == v).clicked() {
                             self.s.speed_limit_kbps = v;
+                        }
+                    }
+                });
+            });
+        }
+        ui.add_space(10.0);
+        toggle_row(ui, pal, tr("set.timed"), tr("set.timed_sub"), &mut self.s.timed_limit.enabled);
+        let reveal = anim::bool_anim(ui.ctx(), Id::new("timed_reveal"), self.s.timed_limit.enabled, 12.0);
+        if reveal > 0.01 {
+            ui.scope(|ui| {
+                ui.multiply_opacity(reveal);
+                if !self.s.timed_limit.enabled {
+                    ui.disable();
+                }
+                let t = &mut self.s.timed_limit;
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("set.timed_from")).color(pal.text_dim));
+                    time_edit(ui, &mut t.from_h, &mut t.from_m);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tr("set.timed_to")).color(pal.text_dim));
+                    time_edit(ui, &mut t.to_h, &mut t.to_m);
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(tr("set.max_speed")).color(pal.text_dim));
+                    ui.add(egui::DragValue::new(&mut t.kbps).range(16..=10_000_000).speed(16.0).suffix(" KB/s"));
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_space(4.0);
+                    for (label, v) in [("512 KB/s", 512), ("2 MB/s", 2048), ("10 MB/s", 10240)] {
+                        if widgets::chip(ui, pal, Id::new(("timed_preset", v)), label, t.kbps == v).clicked() {
+                            t.kbps = v;
+                        }
+                    }
+                    ui.add_space(10.0);
+                    let days = ["day.mon", "day.tue", "day.wed", "day.thu", "day.fri", "day.sat", "day.sun"];
+                    for (i, d) in days.iter().enumerate() {
+                        if widgets::chip(ui, pal, Id::new(("timed_day", i)), tr(d), t.days[i]).clicked() {
+                            t.days[i] = !t.days[i];
                         }
                     }
                 });
