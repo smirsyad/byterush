@@ -108,13 +108,13 @@
       </header>
 
       <h1>Privacy policy</h1>
-      <p class="date">Effective date: 29 November 2026</p>
+      <p class="date">Effective date: 1 December 2026</p>
 
       <p>This policy covers the ByteRush browser extension and the ByteRush desktop app.</p>
 
       <h2>Summary</h2>
       <p class="summary">
-        ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Nothing is sent to us or to anyone else, and nothing is sold or shared.
+        ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Apart from the downloads themselves, the app’s only contact with the internet is checking GitHub for updates, which you can turn off. Nothing about you is sent to us or to anyone else, and nothing is sold or shared.
       </p>
 
       <h2>What the extension handles</h2>
@@ -130,17 +130,36 @@
 
       <h2>What the app does with it</h2>
       <p>The app uses the link, referrer, user agent and cookies only to download the file from the site it came from. Your download list and settings are saved on your computer in <code>%APPDATA%\ByteRush</code>. When a download finishes, the app deletes its cookies from that list.</p>
+      <p>The app also keeps, on your computer only:</p>
+      <ul>
+        <li>a count of how much you downloaded per day, shown on its usage page;</li>
+        <li>if you turn on “Offer to download copied links”, a look at text you copy in other apps, to offer the links in it. The text is checked on your computer and not stored or sent anywhere.</li>
+      </ul>
+      <p>If you use <strong>Export</strong> (Settings → General), the app writes your download list, queues, settings and usage counts to the file you choose. Downloads that haven’t finished may include their site cookies in that file, so keep it private.</p>
+
+      <h2>Update checks (GitHub)</h2>
+      <p>The app’s releases are published on GitHub. The app contacts GitHub (<code>api.github.com</code> and <code>github.com</code>) only:</p>
+      <ul>
+        <li>to check for a newer version when it starts and once a day, when “Check for updates automatically” is on (Settings → About; you can turn it off);</li>
+        <li>when you click <strong>Changelog</strong> in Settings → About, to show the release notes;</li>
+        <li>when you click <strong>Update now</strong>, to download the new installer.</li>
+      </ul>
+      <p>These requests carry only the app’s name and version (for example <code>ByteRush/0.2.2</code>) as the user agent. They contain nothing about you or your downloads, but like any web request they reach GitHub from your IP address, and GitHub’s own <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a> applies to them.</p>
+
+      <h2>Virus scanning</h2>
+      <p>If you turn on “Scan finished downloads”, the app asks Microsoft Defender on your computer to scan each finished file. ByteRush itself sends nothing anywhere for this. Microsoft Defender works according to your Windows security settings, which may include Microsoft’s cloud protection.</p>
 
       <h2>What we don’t do</h2>
       <ul>
         <li>No analytics, telemetry, advertising or tracking.</li>
-        <li>No accounts, and no data sent to the developer or third parties.</li>
+        <li>No accounts, and no data about you sent to the developer or third parties (the update requests above carry only the app’s version).</li>
         <li>No sale or transfer of data, and no use of data for anything other than your downloads.</li>
       </ul>
 
       <h2>Your control</h2>
       <ul>
         <li>Turn download capture or cookie sharing off at any time in the extension’s options.</li>
+        <li>Turn off update checks in the app (Settings → About), and leave clipboard links and virus scanning off (Settings → General).</li>
         <li>Add sites the extension should never capture from.</li>
         <li>Remove downloads, and their saved details, in the app at any time, or uninstall the extension and app to remove everything they stored.</li>
       </ul>

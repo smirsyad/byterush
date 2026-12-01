@@ -1,12 +1,12 @@
 # ByteRush privacy policy
 
-**Effective date:** 29 November 2026
+**Effective date:** 1 December 2026
 
 This policy covers the ByteRush browser extension and the ByteRush desktop app.
 
 ## Summary
 
-ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Nothing is sent to us or to anyone else, and nothing is sold or shared.
+ByteRush has no servers. The extension sends information only to the ByteRush app on your own computer, and the app uses it only to download the files you ask for. Apart from the downloads themselves, the app’s only contact with the internet is checking GitHub for updates, which you can turn off. Nothing about you is sent to us or to anyone else, and nothing is sold or shared.
 
 ## What the extension handles
 
@@ -25,15 +25,37 @@ The extension stores its settings in your browser’s local storage: the app por
 
 The app uses the link, referrer, user agent and cookies only to download the file from the site it came from. Your download list and settings are saved on your computer in `%APPDATA%\ByteRush`. When a download finishes, the app deletes its cookies from that list.
 
+The app also keeps, on your computer only:
+
+- a count of how much you downloaded per day, shown on its usage page;
+- if you turn on “Offer to download copied links”, a look at text you copy in other apps, to offer the links in it. The text is checked on your computer and not stored or sent anywhere.
+
+If you use **Export** (Settings → General), the app writes your download list, queues, settings and usage counts to the file you choose. Downloads that haven’t finished may include their site cookies in that file, so keep it private.
+
+## Update checks (GitHub)
+
+The app’s releases are published on GitHub. The app contacts GitHub (`api.github.com` and `github.com`) only:
+
+- to check for a newer version when it starts and once a day, when “Check for updates automatically” is on (Settings → About; you can turn it off);
+- when you click **Changelog** in Settings → About, to show the release notes;
+- when you click **Update now**, to download the new installer.
+
+These requests carry only the app’s name and version (for example `ByteRush/0.2.2`) as the user agent. They contain nothing about you or your downloads, but like any web request they reach GitHub from your IP address, and GitHub’s own [privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) applies to them.
+
+## Virus scanning
+
+If you turn on “Scan finished downloads”, the app asks Microsoft Defender on your computer to scan each finished file. ByteRush itself sends nothing anywhere for this. Microsoft Defender works according to your Windows security settings, which may include Microsoft’s cloud protection.
+
 ## What we don’t do
 
 - No analytics, telemetry, advertising or tracking.
-- No accounts, and no data sent to the developer or third parties.
+- No accounts, and no data about you sent to the developer or third parties (the update requests above carry only the app’s version).
 - No sale or transfer of data, and no use of data for anything other than your downloads.
 
 ## Your control
 
 - Turn download capture or cookie sharing off at any time in the extension’s options.
+- Turn off update checks in the app (Settings → About), and leave clipboard links and virus scanning off (Settings → General).
 - Add sites the extension should never capture from.
 - Remove downloads, and their saved details, in the app at any time, or uninstall the extension and app to remove everything they stored.
 

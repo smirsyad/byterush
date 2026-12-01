@@ -5,20 +5,36 @@
 
 ByteRush is written in Rust. Its feature set follows [AB Download Manager](https://github.com/amir1376/ab-download-manager), with its own design. Built with **egui/eframe** (GUI) and **tokio** + **reqwest** (networking, rustls TLS).
 
-**[Download for Windows](https://github.com/smirsyad/byterush/releases/latest)** (installer or portable zip, Windows 10 and 11, x64).
+**[Download for Windows](https://github.com/smirsyad/byterush/releases/latest)** (installer or portable zip, Windows 10 and 11, x64). Already installed? Settings → About → **Update now** installs the latest version in place.
+
+The companion browser extension (Chrome, Edge and other Chromium browsers, and Firefox) is attached to each release; see [Browser extension](#browser-extension).
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/main-dark.png" alt="ByteRush main window in the dark Graphite theme: three downloads running with their progress, speed and time left, plus paused, failed and finished downloads. The details panel shows the selected download's live speed graph and connection map." width="100%"></p>
+<p align="center"><img src="docs/screenshots/main-dark.png" alt="ByteRush main window in the dark Graphite theme: three downloads running at about 8 MB/s each with their progress and time left, plus failed, paused and finished downloads. The details panel shows the selected download's live speed graph and its 8 connections on the connection map; the status bar shows the total speed, a 25 MB/s limit, free disk space and the browser integration port." width="100%"></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/new-download.png" alt="New download dialog: ByteRush checked the link's name, size (3.19 GB) and resume support, and will save the video into the Video folder."></td>
-    <td width="50%"><img src="docs/screenshots/main-light.png" alt="Main window in the light Daylight theme, with a download almost finished; its connection map shows the parts split across 20 connections."></td>
+    <td width="50%"><img src="docs/screenshots/new-download.png" alt="New download dialog: ByteRush checked the link (3.19 GB, resumable, multi-connection), offers an optional checksum field, and will sort the video into the Video folder."></td>
+    <td width="50%"><img src="docs/screenshots/context-menu.png" alt="Right-click menu on a finished download: open file, show in folder, download again, move to queue, speed limit, copy link, remove or delete with the file, and keyboard shortcuts, each with its key."></td>
   </tr>
   <tr>
-    <td align="center">Links are checked before you start (name, size, resume support)</td>
-    <td align="center">8 themes, light and dark; here Daylight</td>
+    <td align="center">Links are checked before you start; files are sorted into folders by type, with an optional checksum</td>
+    <td align="center">Right-click for every action, including a speed limit per download</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/usage.png" alt="Download usage page: today, this month, the monthly average and the last 12 months (132 GB), with a bar chart per month; hovering a bar shows October 2026, 15.2 GB."></td>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings, General tab: notifications, offer to download copied links, resume when the connection is back, and what to do on a metered connection or on battery power. A 'Finished' notification with Open and Show in folder buttons shows in the corner."></td>
+  </tr>
+  <tr>
+    <td align="center">How much you downloaded, by day or by month</td>
+    <td align="center">Resumes after the network drops; slows down or pauses on metered connections and battery</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/main-light.png" alt="Main window in the light Daylight theme: one download running at 25.2 MB/s, 88% done, its connection map nearly full across 8 parts."></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">8 themes, light and dark; here Daylight</td>
   </tr>
 </table>
 
@@ -41,23 +57,38 @@ cargo run --example gen_icons --features icons
 
 | Area | What it does |
 |---|---|
-| Multi-connection downloads | Splits a file into up to 32 parts downloaded in parallel, written straight to their offsets in a preallocated file |
-| Dynamic segment splitting | When a connection finishes, it takes over half of the largest remaining part, so no connection sits idle |
+| **Downloading** | |
+| Multi-connection downloads | Splits a file into up to 32 parts downloaded in parallel over separate HTTP/1.1 connections (HTTP/2 would squeeze them into one), written straight to their offsets in a pre-sized sparse file, so starting a large download doesn't wait for the disk |
+| Dynamic segment splitting | When a connection finishes, it takes over half of the largest remaining part, so no connection sits idle near the end |
 | Rate-limit aware | On `429`/`503` the app reduces its connection count instead of failing; the refused part is picked up by a free connection |
 | Pause / resume | Progress is saved per part; resuming continues where each part stopped, even after restarting the app |
 | Retries | Exponential backoff per connection; a connection that keeps making progress resets its retry count |
+| Resume when the connection is back | Downloads that stopped because the network went away continue on their own once it returns (on by default) |
+| Disk-full guard | When a drive gets down to its last 300 MB, downloads pause with a notification instead of failing halfway |
+| Metered connections and battery | Settings → General: keep going, slow down to 1 MB/s, or pause; paused downloads continue once you're back on unmetered Wi-Fi or plugged in. The status bar shows when this is in effect |
 | Servers without range support | Detected automatically; falls back to a single stream |
 | Browser sessions | Downloads sent from the extension use the page's cookies, referrer and user agent; if a server rejects the browser headers, the app retries with only the cookie |
-| Speed limiter | Global limit (Settings → Network) |
+| **Control** | |
+| Speed limits | A global limit (click the speed in the status bar, or Settings → Network) and a limit per download (right-click → Speed limit) |
 | Queues and scheduler | Any number of queues, each with a "downloads at once" limit, start/stop times and weekdays |
+| When downloads finish | Tray menu: do nothing, sleep or shut down once everything is done |
+| Existing files | Keep both (the new one is renamed) or replace; set per download in the New download dialog, with a default in Settings → General |
+| Checksums | Paste a SHA-256, SHA-1 or MD5 in the New download dialog and the finished file is checked against it |
+| Virus scan | Optional: Microsoft Defender scans each finished file and ByteRush warns you if it finds a threat. The scan runs on your PC |
+| **Adding downloads** | |
+| File info probing | The New download dialog fetches name, size and resume support before you start, and warns about duplicates |
+| Batch add | Paste many links at once, drop links or link files on the window, or let ByteRush offer links you copy in other apps |
+| Command line and Send to | `ByteRush.exe --add <link>`, link lists and `.url` shortcuts, and Explorer's **Send to → ByteRush** (see [Using the app](#using-the-app)) |
 | Categories | Compressed, Documents, Music, Programs, Video, Images, Other; optionally saves each type into its own subfolder of the download folder (Settings → General) |
-| File info probing | The New download dialog fetches name, size and resume support before you start |
-| Batch add | Paste many links at once |
-| Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI |
+| **Living with it** | |
+| Usage page | Click the status line under the logo: how much you downloaded over the last 7 days, 30 days or 12 months. Counted on your PC only |
+| Status bar | Total speed and limit (click to change), active, queued and finished counts (click to filter the list), time left, the next scheduled queue, free disk space (click to open the folder) and the browser integration state |
+| Export and import | Settings → General: your download list, queues and settings in one file, as a backup or to move to another PC |
+| Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI. `Ctrl +` / `Ctrl −` change the interface size |
 | Languages | English, Bahasa Indonesia, Español, Deutsch, Français, 简体中文, 日本語; follows the system language by default |
-| System tray | Closing the window asks once whether to minimize to the tray (downloads keep running, browser links still arrive) or quit; the choice is remembered and can be changed in Settings → General. The tray icon’s menu has Open and Quit. |
-| Start with Windows | Optional (Settings → General): ByteRush opens when you sign in, by default straight into the tray (*Start minimized*). Uses the per-user Run entry, so it also appears in Task Manager's Startup apps, and switching it off there is respected. |
-| Update check | Settings → About: tells you when a newer release is on GitHub (at start and once a day, switchable). It sends one request to GitHub's public releases API and nothing about you |
+| System tray | Closing the window asks once whether to minimize to the tray (downloads keep running, browser links still arrive) or quit; the choice is remembered and can be changed in Settings → General. The tray menu has pause/resume all, recent downloads and *When downloads finish*, and the taskbar button shows overall progress and how many downloads are running |
+| Start with Windows | Optional (Settings → General): ByteRush opens when you sign in, by default straight into the tray (*Start minimized*). Uses the per-user Run entry, so it also appears in Task Manager's Startup apps, and switching it off there is respected |
+| Updates | Settings → About tells you when a newer release is on GitHub (at start and once a day, switchable). **Update now** downloads the installer, checks it, installs it and restarts ByteRush; **Changelog** shows the release notes |
 | Compact title bar | Optional: the OS title bar is replaced by the app’s own bar with minimize/maximize/close, drag to move, double-click to maximize and resize edges |
 
 Every animation goes through [src/ui/anim.rs](src/ui/anim.rs), so **Settings → Appearance → Animation speed / Reduce motion** controls all of them.
@@ -128,9 +159,11 @@ ByteRush is built to stay fast with a long history. Measured with a simulated 6�
 
 How:
 - **Incremental rows:** the list keeps a cache of display rows and only re-reads downloads that are running or changed ([src/ui/rows.rs](src/ui/rows.rs)). Filtering, sorting and sidebar counts are recomputed only when something they depend on changes, and only on-screen rows are animated.
-- **Frame pacing:** redraws are continuous only while something moves, capped at 60 fps when focused and 20 fps in the background. A minimized window, or one in the tray, renders nothing at all; downloads continue and the window catches up when restored (measured 0.3% CPU in the tray with a download running).
+- **Frame pacing:** redraws are continuous only while something moves, capped at 60 fps when focused and 30 fps in the background. A minimized window, or one in the tray, renders nothing at all; downloads continue and the window catches up when restored (measured 0.3% CPU in the tray with a download running).
 - **Tray without busy-waiting:** “minimize to tray” minimizes the window and removes its taskbar button, rather than hiding it. eframe busy-waits at 100% CPU for redraws Windows never sends to hidden windows.
-- **Renderer:** wgpu (Vulkan or Direct3D 12) is used when a GPU adapter is available, because Windows OpenGL drivers busy-wait for the display. Measured: about 100% vs 22% of a core at 120 fps. OpenGL is the fallback.
+- **Renderer:** wgpu with Vulkan when a GPU supports it, otherwise Direct3D 12 (including WARP, Windows' software renderer, on PCs and VMs without a usable GPU), and OpenGL last. Windows OpenGL drivers busy-wait for the display (measured about 100% vs 22% of a core at 120 fps), so it is only the fallback. If a renderer fails to start, ByteRush relaunches itself with the next one. On laptops with two graphics chips it asks for the integrated one, so the dedicated GPU can stay asleep.
+- **Memory:** about 190 MB with the window open (Task Manager) and about 2 MB when minimized or in the tray, where its idle memory is handed back to Windows. Fonts are read from disk as needed instead of copied into memory.
+- **Disk writes:** each connection buffers up to 256 KB and flushes at least every 150 ms, off the async threads, so many fast connections don't turn into thousands of tiny writes.
 - **Saving:** finished downloads drop their per-connection part map, the state file is compact JSON, and saves run off the async threads. Progress of running downloads is saved every 15 s so a crash loses little.
 
 Diagnostics (environment variables):
@@ -152,11 +185,15 @@ Chinese and Japanese use Windows’ own fonts (Microsoft YaHei, Yu Gothic) as fa
 
 ## Using the app
 
-- **Add**: `Ctrl+N`, the **Add** button, or paste a link anywhere in the window (`Ctrl+V`)
+- **Add**: `Ctrl+N`, the **Add** button, paste a link anywhere in the window (`Ctrl+V`), or drop links or link files on it
 - **Start from the dialog**: `Ctrl+Enter`
-- **Selection**: click, `Ctrl`+click, `Shift`+click, `Ctrl+A`
-- **Space** pauses or resumes the selection, **Delete** removes it, **double-click** opens a finished file
-- **Right-click** a row for open, show in folder, resume, pause, download again, move to queue, copy link and delete
+- **Search**: `Ctrl+F`
+- **Selection**: click, `Ctrl`+click, `Shift`+click, `Ctrl+A`; arrow keys, `Home`, `End`, `PgUp`, `PgDn` move, `Shift` + arrows extend
+- **Enter** or **double-click** opens a finished file (or pauses and resumes one in progress), **Space** pauses or resumes the selection, **Ctrl+C** copies its links
+- **Delete** removes the selection from the list (files stay), **Shift+Delete** deletes the files too
+- **Ctrl+,** opens Settings; **Ctrl +**, **Ctrl −**, **Ctrl 0** change the interface size
+- **Right-click** a row for open, show in folder, resume, pause, refresh link, download again, move to queue, speed limit, copy link and delete
+- **F1** (or `?`) lists every shortcut
 
 From the command line, or from scripts:
 
@@ -205,13 +242,26 @@ examples/
   gen_icons.rs     renders the SVG into every icon size
 extension/         browser extension (manifest, background, popup, options, icons)
 installer/         Inno Setup script, wizard artwork, Indonesian and Chinese installer translations
+docs/              GitHub Pages site (privacy policy) and README screenshots
+locales/           UI text, one JSON file per language
+scripts/           installer, extension packaging, store art and third-party license scripts
+store/             browser store listing, privacy policy, store images
+winget/            winget package manifests
 src/
-  engine.rs        download engine: segments, splitting, scheduling, retries, limiter, queues, persistence
+  main.rs          start-up: renderer choice and fallback, single instance, command-line links
+  engine.rs        download engine: segments, splitting, scheduling, retries, limiters, queues,
+                   network/disk/power guards, updates, persistence, export/import
   engine_tests.rs  end-to-end tests against a local HTTP server
-  integration.rs   localhost endpoint used by the extension
+  integration.rs   localhost endpoint used by the extension and the command line
   model.rs         records, segments, queues, settings, categories
+  dropzone.rs      links from dropped files, .url shortcuts and text
+  notify.rs        Windows notifications
+  autostart.rs     Start with Windows (per-user Run entry)
+  win32.rs         Windows calls: tray window, taskbar progress, disk space, metered/battery state
+  i18n.rs          languages and translation lookup
+  perf.rs          BYTERUSH_PERF timing log
   util.rs          formatting, file names, positional writes
-  ui/              animation system, theme, widgets, list, sidebar, details panel, dialogs, toasts
+  ui/              animation system, theme, widgets, list, sidebar, details panel, dialogs, toasts, tray
 ```
 
 ## License
