@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}, {n} downloads, shown",
   "grp.a11y_folded": "{name}, {n} downloads, folded",
 
-  "set.extract": "Unpack zip files",
-  "set.extract_sub": "Finished .zip downloads are unpacked into a folder named after them (the zip is kept)",
+  "set.extract": "Unpack archives",
+  "set.extract_sub": "Finished .zip, .7z, .tar and .tar.gz downloads are unpacked into a folder named after them",
   "toast.extracted": "Unpacked {name} ({n} files)",
   "toast.extract_failed": "Couldn't unpack {name}: {error}",
   "log.extracted": "Unpacked {n} files into {folder}",
@@ -564,5 +564,20 @@
 
   "jump.new": "New download",
   "jump.paste": "Download the copied link",
-  "jump.folder": "Open downloads folder"
+  "jump.folder": "Open downloads folder",
+
+  "list.retry_in": "Retrying in {n} min",
+  "sb.retrying": "{n} retrying soon",
+  "sb.retrying_tip": "Failed downloads that will be tried again. Click to see them",
+  "sb.queue_limit": "{name}: {speed}",
+  "sb.queue_limits": "{n} queues limited",
+  "sb.queue_limit_tip": "A queue's own speed limit. Click to change it",
+  "q.limit_on": "Speed limit {speed}, shared by its downloads",
+
+  "set.extract_delete": "Delete the archive after unpacking",
+  "set.extract_delete_sub": "Only once everything was unpacked; a failed unpack keeps it",
+  "log.archive_deleted": "Archive deleted after unpacking",
+
+  "a11y.hours": "{what}, hours",
+  "a11y.minutes": "{what}, minutes"
 }

@@ -419,5 +419,6 @@ fn log_text(pal: &Palette, e: &LogEntry) -> (String, Color32) {
         LogEntry::Extracted { files, folder } => (trf("log.extracted", &[("n", files), ("folder", folder)]), pal.success),
         LogEntry::ExtractFailed(e) => (trf("log.extract_failed", &[("error", e)]), pal.danger),
         LogEntry::ExtractSkipped => (tr("log.extract_skipped").into(), pal.warning),
+        LogEntry::ArchiveDeleted => (tr("log.archive_deleted").into(), pal.text_dim),
     }
 }

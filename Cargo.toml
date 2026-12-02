@@ -1,6 +1,6 @@
 [package]
 name = "byterush"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "ByteRush - a fast multi-connection download manager with a fully animated UI"
 license = "MIT"
@@ -36,6 +36,9 @@ sha1 = "0.11.0"
 md-5 = "0.11.0"
 memmap2 = "0.9.12"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.11"
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
@@ -64,3 +67,6 @@ codegen-units = 4
 # Keep debug builds responsive: optimise dependencies even in dev.
 [profile.dev.package."*"]
 opt-level = 2
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }

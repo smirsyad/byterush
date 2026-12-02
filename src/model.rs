@@ -395,8 +395,10 @@ pub struct Settings {
     pub retry_failed: bool,
     /// How many times (then it stays failed).
     pub retry_max: u32,
-    /// Unpack finished .zip downloads into a folder named after them.
+    /// Unpack finished archives (.zip, .7z, .tar, .tar.gz) into a folder named after them.
     pub auto_extract: bool,
+    /// Delete the archive once it was unpacked.
+    pub delete_after_extract: bool,
     pub on_metered: PowerAction,
     pub on_battery: PowerAction,
     /// When a new download's file already exists: replace it (else keep both, renaming).
@@ -517,6 +519,7 @@ impl Default for Settings {
             retry_failed: true,
             retry_max: 3,
             auto_extract: false,
+            delete_after_extract: false,
             on_metered: PowerAction::Continue,
             on_battery: PowerAction::Continue,
             replace_existing: false,

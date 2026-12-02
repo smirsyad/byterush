@@ -558,6 +558,14 @@ impl App {
                     }
                     widgets::paint_text_marked(&painter, pos2(tx, cy - 9.0), Align2::LEFT_CENTER, &row.rec.file_name, 14.0, text, c.w - 52.0, &self.search, fade(pal.accent, alpha));
                     let (sub, sub_col) = match &row.rec.status {
+                        // Waiting for its automatic retry: when, then why it failed.
+                        Status::Failed(e) if row.retry_at.is_some() => {
+                            let left = row.retry_at.unwrap_or(0) - util::now_unix();
+                            let mins = ((left + 59) / 60).max(1);
+                            // Redrawn when the minute changes, not every frame.
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(((left - 1).rem_euclid(60) + 1) as u64));
+                            (format!("{} · {e}", trf("list.retry_in", &[("n", &mins)])), fade(pal.warning, alpha))
+                        }
                         Status::Failed(e) => (e.clone(), fade(pal.danger, alpha)),
                         Status::Completed if row.rec.checksum_ok == Some(false) => (tr("list.ck_bad").to_string(), fade(pal.danger, alpha)),
                         _ => (row.host.clone(), faint),

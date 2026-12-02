@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}, {n} Downloads, eingeblendet",
   "grp.a11y_folded": "{name}, {n} Downloads, eingeklappt",
 
-  "set.extract": "ZIP-Dateien entpacken",
-  "set.extract_sub": "Fertige .zip-Downloads werden in einen gleichnamigen Ordner entpackt (die ZIP-Datei bleibt erhalten)",
+  "set.extract": "Archive entpacken",
+  "set.extract_sub": "Fertige .zip-, .7z-, .tar- und .tar.gz-Downloads werden in einen gleichnamigen Ordner entpackt",
   "toast.extracted": "{name} entpackt ({n} Dateien)",
   "toast.extract_failed": "{name} konnte nicht entpackt werden: {error}",
   "log.extracted": "{n} Dateien nach {folder} entpackt",
@@ -564,5 +564,20 @@
 
   "jump.new": "Neuer Download",
   "jump.paste": "Kopierten Link herunterladen",
-  "jump.folder": "Download-Ordner öffnen"
+  "jump.folder": "Download-Ordner öffnen",
+
+  "list.retry_in": "Neuer Versuch in {n} Min.",
+  "sb.retrying": "{n} bald erneut",
+  "sb.retrying_tip": "Fehlgeschlagene Downloads, die erneut versucht werden. Klicken zum Anzeigen",
+  "sb.queue_limit": "{name}: {speed}",
+  "sb.queue_limits": "{n} Warteschlangen begrenzt",
+  "sb.queue_limit_tip": "Das eigene Limit einer Warteschlange. Klicken zum Ändern",
+  "q.limit_on": "Limit {speed}, geteilt von ihren Downloads",
+
+  "set.extract_delete": "Archiv nach dem Entpacken löschen",
+  "set.extract_delete_sub": "Nur wenn alles entpackt wurde; bei einem Fehler bleibt es erhalten",
+  "log.archive_deleted": "Archiv nach dem Entpacken gelöscht",
+
+  "a11y.hours": "{what}, Stunden",
+  "a11y.minutes": "{what}, Minuten"
 }

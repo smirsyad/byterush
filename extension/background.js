@@ -259,6 +259,58 @@ async function pageChecksums(tabId, linkUrls, fileName) {
 }
 
 // ---------------------------------------------------------------------------
+// Videos the page plays (popup)
+// ---------------------------------------------------------------------------
+
+/**
+ * The video files the page in `tabId` plays or has loaded, in every frame: <video> and
+ * <source> addresses, and media files in the page's resource list. Streams (blob: players,
+ * .m3u8/.mpd playlists) can't be downloaded as one file yet, so they're only counted.
+ * Returns {videos: [{url, title}], streamed}.
+ */
+async function pageVideos(tabId) {
+  let results = [];
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        const FILE = /\.(mp4|m4v|webm|mov|mkv|ogv)(?:[?#]|$)/i;
+        const STREAM = /\.(m3u8|mpd)(?:[?#]|$)/i;
+        const found = new Set();
+        let streamed = false;
+        const add = (u) => {
+          if (!u) return;
+          if (u.startsWith("blob:") || STREAM.test(u)) {
+            streamed = true;
+            return;
+          }
+          if (/^https?:\/\//i.test(u)) found.add(u.split("#")[0]);
+        };
+        document.querySelectorAll("video").forEach((v) => {
+          add(v.currentSrc || v.src);
+          v.querySelectorAll("source[src]").forEach((s) => add(s.src));
+        });
+        for (const e of performance.getEntriesByType("resource")) {
+          if (FILE.test(e.name) || STREAM.test(e.name)) add(e.name);
+        }
+        return { videos: [...found], streamed, title: document.title || "" };
+      },
+    });
+  } catch {
+    return { videos: [], streamed: false };
+  }
+  const videos = new Map();
+  let streamed = false;
+  for (const r of results || []) {
+    const v = r && r.result;
+    if (!v) continue;
+    streamed = streamed || v.streamed;
+    for (const url of v.videos) if (!videos.has(url)) videos.set(url, v.title);
+  }
+  return { videos: [...videos].slice(0, 20).map(([url, title]) => ({ url, title })), streamed };
+}
+
+// ---------------------------------------------------------------------------
 // Page link collection (used by the context menu and the popup)
 // ---------------------------------------------------------------------------
 
@@ -288,8 +340,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     grabLinks(msg.tabId).then(reply);
     return true; // async reply
   }
+  if (msg && msg.type === "videos") {
+    pageVideos(msg.tabId).then(reply);
+    return true;
+  }
   if (msg && msg.type === "send") {
-    handoff(msg.urls, { referrer: msg.referrer, tabId: msg.tabId }).then(reply);
+    handoff(msg.urls, { name: msg.name, referrer: msg.referrer, tabId: msg.tabId }).then(reply);
     return true;
   }
   return false;

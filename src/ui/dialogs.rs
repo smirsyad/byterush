@@ -10,7 +10,7 @@ use egui::emath::TSTransform;
 use egui::epaint::Shadow;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui,
+    Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
 };
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -81,9 +81,10 @@ pub fn modal(
     ModalOut { visible: true, backdrop_clicked: clicked && open }
 }
 
-fn field_label(ui: &mut Ui, pal: &Palette, text: &str) {
+/// A field's heading; returns it so the field can point to it as its label.
+fn field_label(ui: &mut Ui, pal: &Palette, text: &str) -> Response {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(12.0).color(pal.text_dim));
+    ui.label(RichText::new(text).size(12.0).color(pal.text_dim))
 }
 
 fn help(ui: &mut Ui, pal: &Palette, text: &str) {
@@ -337,7 +338,7 @@ pub(crate) fn checksum_what(algo: &str, source: Option<&ChecksumSource>) -> Stri
 fn parse_urls(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace())
         .map(str::trim)
-        .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+        .filter(|l| l.starts_with("http://") || l.starts_with("https://") || crate::ftp::is_ftp(l))
         .map(String::from)
         .collect()
 }
@@ -486,7 +487,7 @@ impl AddDialog {
         let mut result = AddResult::None;
         let open = self.open;
         let out = modal(ctx, pal, Id::new("add_dialog"), open, 540.0, tr("add.title"), |ui| {
-            field_label(ui, pal, tr("add.links"));
+            let lbl_add_links = field_label(ui, pal, tr("add.links"));
             let resp = ui.add(
                 TextEdit::multiline(&mut self.urls)
                     .desired_rows(3)
@@ -494,6 +495,7 @@ impl AddDialog {
                     .hint_text("https://example.com/file.zip")
                     .margin(Margin::symmetric(10, 8)),
             );
+            let resp = widgets::named(resp, tr("add.links")).labelled_by(lbl_add_links.id);
             if !self.focused {
                 resp.request_focus();
                 self.focused = true;
@@ -523,12 +525,12 @@ impl AddDialog {
             ui.add_space(4.0);
 
             if urls.len() <= 1 {
-                field_label(ui, pal, tr("add.save_as"));
-                if ui.add(input(&mut self.name).hint_text(tr("add.save_as_hint"))).changed() {
+                let lbl_add_save_as = field_label(ui, pal, tr("add.save_as"));
+                if widgets::named(ui.add(input(&mut self.name).hint_text(tr("add.save_as_hint"))), tr("add.save_as")).labelled_by(lbl_add_save_as.id).changed() {
                     self.name_edited = true;
                 }
-                field_label(ui, pal, tr("add.checksum"));
-                let r = ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint")));
+                let lbl_add_checksum = field_label(ui, pal, tr("add.checksum"));
+                let r = widgets::named(ui.add(input(&mut self.checksum).hint_text(tr("add.checksum_hint"))), tr("add.checksum")).labelled_by(lbl_add_checksum.id);
                 if r.changed() && self.checksum.trim().is_empty() && self.checksum_auto.is_some() {
                     self.checksum_cleared = true;
                 }
@@ -544,10 +546,10 @@ impl AddDialog {
                     ui.label(RichText::new(tr("add.checksum_looking")).size(12.0).color(pal.text_faint));
                 }
             }
-            field_label(ui, pal, tr("add.save_to"));
+            let lbl_add_save_to = field_label(ui, pal, tr("add.save_to"));
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 110.0;
-                if ui.add(input(&mut self.dir).desired_width(w)).changed() {
+                if widgets::named(ui.add(input(&mut self.dir).desired_width(w)), tr("add.save_to")).labelled_by(lbl_add_save_to.id).changed() {
                     self.sort = None;
                 }
                 if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
@@ -580,7 +582,7 @@ impl AddDialog {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("add.connections")).color(pal.text_dim));
-                ui.add(Slider::new(&mut self.connections, 1..=32));
+                widgets::named_slider(ui, &mut self.connections, 1..=32, tr("add.connections"), |s| s, |d| d);
             });
             if queues.len() > 1 {
                 field_label(ui, pal, tr("add.queue"));
@@ -819,10 +821,10 @@ impl SettingsDialog {
             }
         }
         ui.add_space(10.0);
-        field_label(ui, pal, tr("set.folder"));
+        let lbl_set_folder = field_label(ui, pal, tr("set.folder"));
         ui.horizontal(|ui| {
             let w = ui.available_width() - 110.0;
-            if ui.add(input(&mut self.dir_text).desired_width(w)).changed() {
+            if widgets::named(ui.add(input(&mut self.dir_text).desired_width(w)), tr("set.folder")).labelled_by(lbl_set_folder.id).changed() {
                 self.s.download_dir = PathBuf::from(self.dir_text.trim());
             }
             if widgets::button(ui, pal, tr("add.browse"), Kind::Secondary, true).clicked() {
@@ -853,7 +855,8 @@ impl SettingsDialog {
                                 ui.add(egui::Label::new(RichText::new(cat.label()).size(12.0).color(pal.text_faint)).truncate());
                             });
                             let name = self.s.type_folders.entry(default.to_string()).or_default();
-                            ui.add(TextEdit::singleline(name).hint_text(default).desired_width(140.0));
+                            let r = ui.add(TextEdit::singleline(name).hint_text(default).desired_width(140.0));
+                            widgets::named(r, cat.label());
                             ui.add_space(12.0);
                         }
                     });
@@ -864,7 +867,7 @@ impl SettingsDialog {
         }
         ui.add_space(8.0);
         field_label(ui, pal, tr("set.connections"));
-        ui.add(Slider::new(&mut self.s.connections, 1..=32));
+        ui.horizontal(|ui| widgets::named_slider(ui, &mut self.s.connections, 1..=32, tr("set.connections"), |s| s, |d| d));
         help(ui, pal, tr("set.connections_help"));
         ui.add_space(10.0);
         field_label(ui, pal, tr("set.auto_clear"));
@@ -888,6 +891,10 @@ impl SettingsDialog {
         toggle_row(ui, pal, tr("set.retry"), &sub, &mut self.s.retry_failed);
         ui.add_space(6.0);
         toggle_row(ui, pal, tr("set.extract"), tr("set.extract_sub"), &mut self.s.auto_extract);
+        if self.s.auto_extract {
+            ui.add_space(6.0);
+            toggle_row(ui, pal, tr("set.extract_delete"), tr("set.extract_delete_sub"), &mut self.s.delete_after_extract);
+        }
         // Metered connection and battery: keep going, slow down, or pause.
         let actions = [PowerAction::Continue, PowerAction::SlowDown, PowerAction::Pause];
         let labels = [tr("power.continue"), tr("power.slow"), tr("power.pause")];
@@ -954,13 +961,14 @@ impl SettingsDialog {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(4.0);
                     ui.label(RichText::new(tr("set.max_speed")).color(pal.text_dim));
-                    ui.add_enabled(
+                    let r = ui.add_enabled(
                         self.s.speed_limit_enabled,
                         egui::DragValue::new(&mut self.s.speed_limit_kbps)
                             .range(16..=10_000_000)
                             .speed(16.0)
                             .suffix(" KB/s"),
                     );
+                    widgets::named(r, tr("set.max_speed"));
                     for (label, v) in [("512 KB/s", 512), ("2 MB/s", 2048), ("10 MB/s", 10240)] {
                         if widgets::chip(ui, pal, Id::new(("preset", v)), label, self.s.speed_limit_kbps == v).clicked() {
                             self.s.speed_limit_kbps = v;
@@ -982,13 +990,14 @@ impl SettingsDialog {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     ui.label(RichText::new(tr("set.timed_from")).color(pal.text_dim));
-                    time_edit(ui, &mut t.from_h, &mut t.from_m);
+                    time_edit(ui, &mut t.from_h, &mut t.from_m, tr("set.timed_from"));
                     ui.add_space(6.0);
                     ui.label(RichText::new(tr("set.timed_to")).color(pal.text_dim));
-                    time_edit(ui, &mut t.to_h, &mut t.to_m);
+                    time_edit(ui, &mut t.to_h, &mut t.to_m, tr("set.timed_to"));
                     ui.add_space(12.0);
                     ui.label(RichText::new(tr("set.max_speed")).color(pal.text_dim));
-                    ui.add(egui::DragValue::new(&mut t.kbps).range(16..=10_000_000).speed(16.0).suffix(" KB/s"));
+                    let r = ui.add(egui::DragValue::new(&mut t.kbps).range(16..=10_000_000).speed(16.0).suffix(" KB/s"));
+                    widgets::named(r, tr("set.max_speed"));
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1011,7 +1020,7 @@ impl SettingsDialog {
         }
         ui.add_space(12.0);
         field_label(ui, pal, tr("set.retries"));
-        ui.add(Slider::new(&mut self.s.max_retries, 0..=20));
+        ui.horizontal(|ui| widgets::named_slider(ui, &mut self.s.max_retries, 0..=20, tr("set.retries"), |s| s, |d| d));
         help(ui, pal, tr("set.retries_help"));
     }
 
@@ -1088,7 +1097,7 @@ impl SettingsDialog {
         field_label(ui, pal, tr("set.zoom"));
         ui.horizontal(|ui| {
             let mut pct = (self.s.ui_zoom * 100.0).round();
-            if ui.add(Slider::new(&mut pct, 70.0..=160.0).step_by(10.0).suffix("%")).changed() {
+            if widgets::named_slider(ui, &mut pct, 70.0..=160.0, tr("set.zoom"), |s| s.step_by(10.0), |d| d.suffix("%").speed(1.0).max_decimals(0)).changed() {
                 self.s.ui_zoom = pct / 100.0;
             }
             ui.add_space(6.0);
@@ -1100,10 +1109,11 @@ impl SettingsDialog {
         toggle_row(ui, pal, tr("set.reduce"), tr("set.reduce_sub"), &mut self.s.reduce_motion);
         ui.add_space(6.0);
         field_label(ui, pal, tr("set.anim_speed"));
-        ui.add_enabled(
-            !self.s.reduce_motion,
-            Slider::new(&mut self.s.anim_speed, 0.25..=2.5).suffix("×").fixed_decimals(2),
-        );
+        ui.add_enabled_ui(!self.s.reduce_motion, |ui| {
+            ui.horizontal(|ui| {
+                widgets::named_slider(ui, &mut self.s.anim_speed, 0.25..=2.5, tr("set.anim_speed"), |s| s, |d| d.suffix("×").fixed_decimals(2).speed(0.01))
+            })
+        });
     }
 
     fn integration(&mut self, ui: &mut Ui, pal: &Palette, engine: &Engine) {
@@ -1111,7 +1121,8 @@ impl SettingsDialog {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("set.port")).color(pal.text_dim));
-            ui.add(egui::DragValue::new(&mut self.s.port).range(1024..=65535));
+            let r = ui.add(egui::DragValue::new(&mut self.s.port).range(1024..=65535));
+            widgets::named(r, tr("set.port"));
             let (col, txt) = match engine.integration_state() {
                 IntegrationState::Listening(p) => (pal.success, trf("set.listening", &[("port", &p)])),
                 IntegrationState::Starting => (pal.warning, tr("set.starting").to_string()),
@@ -1272,12 +1283,13 @@ impl QueueDialog {
                     let Some(edit) = self.edit.as_mut() else { return };
                     let live = queues.iter().find(|q| q.id == edit.id);
                     let active = live.is_some_and(|q| q.active);
-                    field_label(ui, pal, tr("q.name"));
-                    ui.add(input(&mut edit.name));
+                    let lbl_q_name = field_label(ui, pal, tr("q.name"));
+                    let r = ui.add(input(&mut edit.name));
+                    widgets::named(r, tr("q.name")).labelled_by(lbl_q_name.id);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("q.at_once")).color(pal.text_dim));
-                        ui.add(Slider::new(&mut edit.max_concurrent, 1..=10));
+                        widgets::named_slider(ui, &mut edit.max_concurrent, 1..=10, tr("q.at_once"), |s| s, |d| d);
                     });
                     // One limit shared by the queue's running downloads.
                     ui.add_space(4.0);
@@ -1300,6 +1312,7 @@ impl QueueDialog {
                                 .custom_formatter(|v, _| if v < 1.0 { "—".into() } else { format!("{v:.0} KB/s") })
                                 .custom_parser(|t| t.trim().trim_end_matches("KB/s").trim().parse::<f64>().ok().or(Some(0.0))),
                         );
+                        let r = widgets::named(r, tr("q.limit"));
                         if r.changed() {
                             edit.speed_limit_kbps = kbps;
                         }
@@ -1318,12 +1331,12 @@ impl QueueDialog {
                         let sch = &mut edit.schedule;
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("q.start_at")).color(pal.text_dim));
-                            time_edit(ui, &mut sch.start_h, &mut sch.start_m);
+                            time_edit(ui, &mut sch.start_h, &mut sch.start_m, tr("q.start_at"));
                             ui.add_space(10.0);
                             if widgets::chip(ui, pal, Id::new(("stop_at", id)), tr("q.stop_at"), sch.stop_enabled).clicked() {
                                 sch.stop_enabled = !sch.stop_enabled;
                             }
-                            ui.add_enabled_ui(sch.stop_enabled, |ui| time_edit(ui, &mut sch.stop_h, &mut sch.stop_m));
+                            ui.add_enabled_ui(sch.stop_enabled, |ui| time_edit(ui, &mut sch.stop_h, &mut sch.stop_m, tr("q.stop_at")));
                         });
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
@@ -1376,11 +1389,13 @@ impl QueueDialog {
     }
 }
 
-fn time_edit(ui: &mut Ui, h: &mut u8, m: &mut u8) {
+fn time_edit(ui: &mut Ui, h: &mut u8, m: &mut u8, what: &str) {
     ui.spacing_mut().item_spacing.x = 2.0;
-    ui.add(egui::DragValue::new(h).range(0..=23).custom_formatter(|n, _| format!("{:02}", n as u8)));
+    let r = ui.add(egui::DragValue::new(h).range(0..=23).custom_formatter(|n, _| format!("{:02}", n as u8)));
+    widgets::named(r, &trf("a11y.hours", &[("what", &what)]));
     ui.label(":");
-    ui.add(egui::DragValue::new(m).range(0..=59).custom_formatter(|n, _| format!("{:02}", n as u8)));
+    let r = ui.add(egui::DragValue::new(m).range(0..=59).custom_formatter(|n, _| format!("{:02}", n as u8)));
+    widgets::named(r, &trf("a11y.minutes", &[("what", &what)]));
 }
 
 // ---------------------------------------------------------------------------
@@ -1489,8 +1504,8 @@ impl RefreshDialog {
         let out = modal(ctx, pal, Id::new("refresh_dialog"), open, 500.0, tr("ref.title"), |ui| {
             ui.label(RichText::new(trf("ref.body", &[("name", &self.name)])).color(pal.text_dim));
             ui.add_space(10.0);
-            field_label(ui, pal, tr("ref.link"));
-            let edit = ui.add(input(&mut self.url).desired_width(ui.available_width()));
+            let lbl_ref_link = field_label(ui, pal, tr("ref.link"));
+            let edit = widgets::named(ui.add(input(&mut self.url).desired_width(ui.available_width())), tr("ref.link")).labelled_by(lbl_ref_link.id);
             if !self.focused || refocus {
                 edit.request_focus();
                 self.focused = true;

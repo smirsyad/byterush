@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.5 (2026-12-02)
+
+- **FTP downloads**: `ftp://` links work like web links: size and resume are checked first, and the file comes over several connections when the server allows it (fewer if it limits connections). Logins in the link (`ftp://user:password@host/…`) are used; otherwise it logs in anonymously.
+- **More archives unpacked**: Settings → Unpack archives now handles `.7z`, `.tar` and `.tar.gz` too, with the same rule that nothing is written outside the new folder. A new option deletes the archive once it was unpacked.
+- **Retry countdown**: a failed download waiting to be tried again says "Retrying in 3 min" under its name, and the status bar counts them ("2 retrying soon"; click to see them).
+- **Download the video a page plays** (browser extension 0.1.4): the popup lists the video files the page plays, also inside embedded players, each with a Download button. Video streamed in pieces (HLS/DASH) isn't supported yet, and the popup says so.
+- **Queue limits show**: while a queue's speed limit is slowing its downloads, the status bar says so ("Night downloads: 512 KB/s"), and pointing at the queue in the sidebar shows its limit.
+- **Screen readers, part 3**: text fields, sliders and number boxes (the New download dialog, Settings, Queues, the search box, times of day) now have names, tied to their visible labels. Found with a check of what Narrator and NVDA get from every screen.
+- A retry planned before ByteRush closed is now kept across more than one restart.
+
 ## 0.2.4 (2026-12-01)
 
 - **Retry failed downloads** (Settings → General, on by default): a download stopped by a server error (5xx, rate limited) tries again after 2, 5 and 10 minutes, up to 3 times. The notification says when, each attempt is in the download's Log, and a planned retry still happens after ByteRush is closed and opened again. Starting or pausing it yourself cancels the plan.

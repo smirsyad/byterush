@@ -52,6 +52,31 @@ pub fn paint_text(
     rect
 }
 
+/// Names a widget for screen readers (a text field or number box whose visible label sits
+/// beside it). Returns the response, so it can wrap `ui.add(...)`.
+pub fn named(resp: Response, name: &str) -> Response {
+    let name = name.to_string();
+    resp.ctx.accesskit_node_builder(resp.id, |n| n.set_label(name));
+    resp
+}
+
+/// A slider with its number box, both named for screen readers. (egui's own number box can
+/// only be named through a text label after the slider, which would repeat the label beside it.)
+pub fn named_slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    name: &str,
+    slider: impl FnOnce(egui::Slider) -> egui::Slider,
+    number: impl FnOnce(egui::DragValue) -> egui::DragValue,
+) -> Response {
+    let s = ui.add(slider(egui::Slider::new(value, range.clone()).show_value(false)));
+    let s = named(s, name);
+    let v = ui.add(number(egui::DragValue::new(value).range(range)));
+    let v = named(v, name);
+    s.union(v)
+}
+
 /// Gives painted text a name for screen readers: an invisible label over `rect`.
 pub fn a11y_label(ui: &Ui, rect: Rect, id: Id, text: impl Into<String>) {
     let text = text.into();

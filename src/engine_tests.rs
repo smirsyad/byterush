@@ -1129,6 +1129,10 @@ fn log_of_unfinished_downloads_survives_a_restart() {
     let due = it.retry_at().expect("retry kept across the restart");
     assert!((due - util::now_unix() - 300).abs() <= 3);
     assert_eq!(it.retries.load(Relaxed), 2);
+    // And after another restart (the log now ends with "reopened").
+    again.0.save();
+    let third = Engine::with_data_file(e.rt.handle().clone(), e.dir.join("state.json"));
+    assert!(third.0.find(failed).unwrap().retry_at().is_some(), "retry kept across a second restart");
 }
 
 #[test]
@@ -1148,19 +1152,19 @@ fn zip_is_unpacked_into_its_own_folder_and_never_outside_it() {
         w.write_all(b"nope").unwrap();
         w.finish().unwrap();
     }
-    let (folder, files) = extract_zip(&zip_path).unwrap();
+    let (folder, files) = extract_archive(&zip_path).unwrap();
     assert_eq!(folder, e.dir.join("photos"));
     assert_eq!(files, 2);
     assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"hello");
     assert_eq!(std::fs::read(folder.join("sub").join("b.txt")).unwrap(), b"world");
     assert!(!e.dir.join("escaped.txt").exists());
     // Unpacking again doesn't mix into the first folder.
-    let (again, _) = extract_zip(&zip_path).unwrap();
+    let (again, _) = extract_archive(&zip_path).unwrap();
     assert_eq!(again, e.dir.join("photos (2)"));
     // Not a zip: an error, and no folder left behind.
     let bad = e.dir.join("bad.zip");
     std::fs::write(&bad, b"not a zip").unwrap();
-    assert!(extract_zip(&bad).is_err());
+    assert!(extract_archive(&bad).is_err());
     assert!(!e.dir.join("bad").exists());
 }
 
@@ -1179,4 +1183,178 @@ fn jump_list_is_accepted_by_windows() {
     let tasks = [("New download".to_string(), "--new"), ("Open downloads folder".to_string(), "--open-folder")];
     assert_eq!(crate::win32::jump_list_for(id, &tasks), Ok(()));
     assert_eq!(crate::win32::jump_list_for(id, &[]), Ok(()));
+}
+
+#[test]
+fn tar_tgz_and_7z_are_unpacked_and_kept_inside_their_folder() {
+    use std::io::Write;
+    let e = env("unpack_more");
+    // A tar with a file, a file in a folder, and a hostile "../" entry.
+    fn mk_tar(w: Box<dyn std::io::Write>) {
+        let mut b = tar::Builder::new(w);
+        for (name, data) in [("readme.txt", &b"hello"[..]), ("docs/guide.txt", &b"guide"[..]), ("../escaped.txt", &b"nope"[..])] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            // Written raw, so the builder doesn't refuse "../".
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_cksum();
+            b.append(&h, data).unwrap();
+        }
+        b.into_inner().unwrap().flush().unwrap();
+    }
+    mk_tar(Box::new(std::fs::File::create(e.dir.join("pack.tar")).unwrap()));
+    {
+        let gz = flate2::write::GzEncoder::new(std::fs::File::create(e.dir.join("pack2.tar.gz")).unwrap(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        let mut h = tar::Header::new_gnu();
+        h.set_size(5);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "docs/guide.txt", &b"guide"[..]).unwrap();
+        b.into_inner().unwrap().finish().unwrap();
+    }
+    let (f1, n1) = extract_archive(&e.dir.join("pack.tar")).unwrap();
+    assert_eq!((f1.clone(), n1), (e.dir.join("pack"), 2));
+    assert_eq!(std::fs::read(f1.join("readme.txt")).unwrap(), b"hello");
+    assert!(!e.dir.join("escaped.txt").exists(), "nothing outside the folder");
+    let (f2, n2) = extract_archive(&e.dir.join("pack2.tar.gz")).unwrap();
+    assert_eq!((f2.clone(), n2), (e.dir.join("pack2"), 1));
+    assert_eq!(std::fs::read(f2.join("docs").join("guide.txt")).unwrap(), b"guide");
+    // 7z, made with the crate's own encoder (test build only).
+    let src = e.dir.join("src7");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("a.txt"), b"seven").unwrap();
+    std::fs::write(src.join("sub").join("b.txt"), b"zip").unwrap();
+    sevenz_rust2::compress_to_path(&src, e.dir.join("bundle.7z")).unwrap();
+    let (f3, n3) = extract_archive(&e.dir.join("bundle.7z")).unwrap();
+    assert_eq!(n3, 2);
+    let all = walk(&f3);
+    assert!(all.iter().any(|(n, d)| n == "a.txt" && d == b"seven") && all.iter().any(|(n, d)| n == "b.txt" && d == b"zip"), "{all:?}");
+    assert_eq!(ArchiveKind::of("Data.TGZ").map(|k| k.1), Some("Data".to_string()));
+    assert_eq!(ArchiveKind::of("movie.mp4"), None);
+}
+
+fn walk(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push((p.file_name().unwrap().to_string_lossy().to_string(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// FTP
+// ---------------------------------------------------------------------------
+
+/// A small FTP server: anonymous login, SIZE, REST (unless `no_rest`), EPSV/PASV, RETR of
+/// `/files/data.bin`. Each data transfer streams from the REST offset.
+async fn serve_ftp(data: Arc<Vec<u8>>, no_rest: bool) -> u16 {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { return };
+            let data = data.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut r = BufReader::new(r);
+                let _ = w.write_all(b"220 test server\r\n").await;
+                let mut offset = 0u64;
+                let mut pasv: Option<TcpListener> = None;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let cmd = line.trim_end().to_string();
+                    let (verb, arg) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
+                    let reply = match verb.to_uppercase().as_str() {
+                        "USER" => "331 password please".to_string(),
+                        "PASS" => "230-welcome\r\n230 logged in".to_string(),
+                        "TYPE" => "200 binary".to_string(),
+                        "SIZE" if arg == "/files/data.bin" => format!("213 {}", data.len()),
+                        "SIZE" => "550 no such file".to_string(),
+                        "REST" if no_rest => "502 not implemented".to_string(),
+                        "REST" => {
+                            offset = arg.parse().unwrap_or(0);
+                            format!("350 restarting at {offset}")
+                        }
+                        "EPSV" => {
+                            let pl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                            let p = pl.local_addr().unwrap().port();
+                            pasv = Some(pl);
+                            format!("229 Entering Extended Passive Mode (|||{p}|)")
+                        }
+                        "RETR" => {
+                            let Some(pl) = pasv.take() else { return };
+                            let _ = w.write_all(b"150 sending\r\n").await;
+                            let Ok((mut d, _)) = pl.accept().await else { return };
+                            let start = offset as usize;
+                            offset = 0;
+                            for c in data[start.min(data.len())..].chunks(16 * 1024) {
+                                if d.write_all(c).await.is_err() {
+                                    break;
+                                }
+                            }
+                            drop(d);
+                            "226 done".to_string()
+                        }
+                        "QUIT" => {
+                            let _ = w.write_all(b"221 bye\r\n").await;
+                            return;
+                        }
+                        _ => "502 not implemented".to_string(),
+                    };
+                    if w.write_all(format!("{reply}\r\n").as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn ftp_download_with_several_connections_is_byte_exact() {
+    let e = env("ftp");
+    let data = Arc::new(pattern(5 * 1024 * 1024 + 123));
+    let port = e.rt.block_on(serve_ftp(data.clone(), false));
+    let url = format!("ftp://127.0.0.1:{port}/files/data.bin");
+    let info = e.rt.block_on(probe(e.engine.0.part_client(), &url, &Vec::new())).unwrap();
+    assert_eq!((info.size, info.resumable, info.file_name.as_deref()), (Some(data.len() as u64), true, Some("data.bin")));
+    let id = add_to(&e, url, None);
+    e.engine.start(id);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert!(rec.total_size == Some(data.len() as u64));
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+}
+
+#[test]
+fn ftp_without_resume_uses_one_stream() {
+    let e = env("ftp_norest");
+    let mut st = e.engine.settings();
+    st.max_retries = 0;
+    st.retry_failed = false;
+    e.engine.update_settings(st);
+    let data = Arc::new(pattern(3 * 1024 * 1024));
+    let port = e.rt.block_on(serve_ftp(data.clone(), true));
+    let id = add_to(&e, format!("ftp://127.0.0.1:{port}/files/data.bin"), None);
+    e.engine.start(id);
+    let rec = wait(&e, id, 30, |i| i.rec.lock().status == Status::Completed);
+    assert!(!rec.resumable);
+    assert_eq!(std::fs::read(rec.path()).unwrap(), *data);
+    // A missing file is a plain failure, not a retry.
+    let missing = add_to(&e, format!("ftp://127.0.0.1:{port}/files/none.bin"), None);
+    e.engine.start(missing);
+    let item = wait_failed(&e, missing);
+    assert!(matches!(&item.rec.lock().status, Status::Failed(m) if m.contains("550")), "{:?}", item.rec.lock().status);
 }

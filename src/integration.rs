@@ -205,7 +205,7 @@ fn accept(
     let urls: Vec<String> = urls
         .into_iter()
         .map(|u| u.trim().to_string())
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://") || crate::ftp::is_ftp(u))
         .collect();
     if urls.is_empty() {
         return ("400 Bad Request", r#"{"ok":false,"error":"no valid url"}"#.into());

@@ -64,19 +64,20 @@ cargo run --example gen_icons --features icons
 | Pause / resume | Progress is saved per part; resuming continues where each part stopped, even after restarting the app |
 | Retries | Exponential backoff per connection; a connection that keeps making progress resets its retry count |
 | Resume when the connection is back | Downloads that stopped because the network went away continue on their own once it returns (on by default) |
-| Retry failed downloads | A download stopped by a server error (5xx, rate limited) tries again after 2, 5 and 10 minutes, up to 3 times, even across a restart (on by default) |
+| Retry failed downloads | A download stopped by a server error (5xx, rate limited) tries again after 2, 5 and 10 minutes, up to 3 times, even across a restart (on by default). The list says when, and the status bar counts them |
 | Disk-full guard | When a drive gets down to its last 300 MB, downloads pause with a notification instead of failing halfway |
 | Metered connections and battery | Settings → General: keep going, slow down to 1 MB/s, or pause; paused downloads continue once you're back on unmetered Wi-Fi or plugged in. The status bar shows when this is in effect |
 | Servers without range support | Detected automatically; falls back to a single stream |
+| FTP | `ftp://` links (anonymous, or with a login in the link): size and resume are checked first, and the file comes over several connections when the server allows it |
 | Browser sessions | Downloads sent from the extension use the page's cookies, referrer and user agent; if a server rejects the browser headers, the app retries with only the cookie |
 | **Control** | |
-| Speed limits | A global limit (click the speed in the status bar, or Settings → Network), a limit for set hours and days (for example while you work; Settings → Network), a limit per queue, shared by its running downloads (Queues), and a limit per download (right-click → Speed limit) |
+| Speed limits | A global limit (click the speed in the status bar, or Settings → Network), a limit for set hours and days (for example while you work; Settings → Network), a limit per queue, shared by its running downloads (Queues; the status bar shows when it applies), and a limit per download (right-click → Speed limit) |
 | Queues and scheduler | Any number of queues, each with a "downloads at once" limit, start/stop times and weekdays |
 | When downloads finish | Tray menu: do nothing, sleep or shut down once everything is done |
 | Existing files | Keep both (the new one is renamed) or replace; set per download in the New download dialog, with a default in Settings → General |
 | Checksums | ByteRush finds the checksum a download's site publishes (server headers, `SHA256SUMS`-style files next to the download, GitHub's per-asset SHA-256, or the hash the download page shows next to the link, read by the browser extension) or takes one you paste, and checks the finished file against it. The list, the details panel and a notification show the result and where the checksum came from; a mismatch offers to download again or delete the file; right-click to check a file again or copy its checksum. Switchable in Settings → General |
 | Virus scan | Optional: Microsoft Defender scans each finished file and ByteRush warns you if it finds a threat. The scan runs on your PC |
-| Unpack zip files | Optional (Settings → General): a finished `.zip` is unpacked into a folder named after it; the zip is kept, a zip whose checksum doesn't match isn't unpacked, and nothing is written outside the new folder |
+| Unpack archives | Optional (Settings → General): a finished `.zip`, `.7z`, `.tar` or `.tar.gz` is unpacked into a folder named after it, and optionally deleted afterwards; an archive whose checksum doesn't match isn't unpacked, and nothing is written outside the new folder |
 | **Adding downloads** | |
 | File info probing | The New download dialog fetches name, size and resume support before you start, and warns about duplicates |
 | Batch add | Paste many links at once, drop links or link files on the window, or let ByteRush offer links you copy in other apps |
@@ -108,6 +109,7 @@ What it does:
 - **Captures downloads.** When you click a download link whose type is in the list (zip, exe, mp4, pdf…) or that is larger than 25 MB, the browser download is cancelled and the link opens in ByteRush's *New download* dialog, together with the page's cookies. If the app isn't running, the browser keeps the download.
 - **Context menu.** *Download link with ByteRush*, *Download media with ByteRush* (images, video, audio) and *Download all links on this page…*
 - **Popup.** Shows the connection status, a capture on/off switch, a box to send a link, and a button to send every downloadable link on the current page.
+- **Videos on this page.** The popup lists the video files the page plays (also inside embedded players) with a Download button each. Video that's streamed in pieces (HLS/DASH) isn't supported yet; the popup says so.
 - **Checksums from the page.** When it sends a link, or all links on a page, it looks on that page for the checksum shown next to each link or on a line naming its file, and passes just those hashes along, so ByteRush can check the finished files. If it can't tell which hash belongs to a file (several next to it, or one shared by two links), that file gets none.
 - **Options page.** App port, file types, size threshold, excluded sites and cookie sharing.
 
@@ -262,6 +264,7 @@ src/
   engine_tests.rs  end-to-end tests against a local HTTP server
   integration.rs   localhost endpoint used by the extension and the command line
   checksum.rs      finding a download's published checksum (headers, checksum files, GitHub)
+  ftp.rs           minimal FTP client for downloads (login, size, resume, passive data)
   model.rs         records, segments, queues, settings, categories
   dropzone.rs      links from dropped files, .url shortcuts and text
   notify.rs        Windows notifications

@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}, {n} descargas, visible",
   "grp.a11y_folded": "{name}, {n} descargas, plegado",
 
-  "set.extract": "Descomprimir archivos zip",
-  "set.extract_sub": "Las descargas .zip terminadas se descomprimen en una carpeta con su nombre (el zip se conserva)",
+  "set.extract": "Descomprimir archivos",
+  "set.extract_sub": "Las descargas .zip, .7z, .tar y .tar.gz terminadas se descomprimen en una carpeta con su nombre",
   "toast.extracted": "{name} descomprimido ({n} archivos)",
   "toast.extract_failed": "No se pudo descomprimir {name}: {error}",
   "log.extracted": "{n} archivos descomprimidos en {folder}",
@@ -564,5 +564,20 @@
 
   "jump.new": "Nueva descarga",
   "jump.paste": "Descargar el enlace copiado",
-  "jump.folder": "Abrir carpeta de descargas"
+  "jump.folder": "Abrir carpeta de descargas",
+
+  "list.retry_in": "Reintento en {n} min",
+  "sb.retrying": "{n} se reintentarán",
+  "sb.retrying_tip": "Descargas fallidas que se volverán a intentar. Haz clic para verlas",
+  "sb.queue_limit": "{name}: {speed}",
+  "sb.queue_limits": "{n} colas limitadas",
+  "sb.queue_limit_tip": "El límite propio de una cola. Haz clic para cambiarlo",
+  "q.limit_on": "Límite de {speed}, compartido por sus descargas",
+
+  "set.extract_delete": "Eliminar el archivo comprimido después",
+  "set.extract_delete_sub": "Solo si todo se descomprimió; si falla, se conserva",
+  "log.archive_deleted": "Archivo comprimido eliminado tras descomprimir",
+
+  "a11y.hours": "{what}, horas",
+  "a11y.minutes": "{what}, minutos"
 }

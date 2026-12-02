@@ -213,7 +213,7 @@ impl App {
         if std::mem::take(&mut self.focus_search) {
             ui.ctx().memory_mut(|m| m.request_focus(id));
         }
-        ui.put(
+        widgets::named(ui.put(
             edit_rect,
             TextEdit::singleline(&mut self.search)
                 .id(id)
@@ -222,7 +222,7 @@ impl App {
                 .margin(egui::Margin::ZERO)
                 .hint_text(tr("search.hint"))
                 .desired_width(edit_rect.width()),
-        );
+        ), tr("search.hint"));
         let has = anim::bool_anim(&ctx, id.with("clear"), !self.search.is_empty(), 16.0);
         if has > 0.01 {
             let c = pos2(rect.right() - 17.0, rect.center().y);
@@ -618,6 +618,21 @@ impl App {
                 right_start = r.left();
             }
         }
+        // Failed downloads waiting for their automatic retry (click: the unfinished ones).
+        let retry_text = (cache.counts.retrying > 0).then(|| trf("sb.retrying", &[("n", &cache.counts.retrying)]));
+        if let Some((text, a)) = self.sb_fade(&ctx, "retry", retry_text) {
+            let g = galley(text, fade(pal.warning, a));
+            let x0 = anim::smooth(&ctx, Id::new("sb_x_retry"), rx - g.size().x, 14.0);
+            let r = Rect::from_min_size(pos2(x0, top), g.size());
+            if r.left() > rect.left() + 360.0 {
+                if hit(ui, "retry", r, tr("sb.retrying_tip")).clicked() {
+                    self.filter = Filter::Unfinished;
+                }
+                painter.galley(r.min, g, pal.warning);
+                rx = r.left() - 18.0;
+                right_start = r.left();
+            }
+        }
         // Metered connection / battery in effect: "Paused: on battery" (click: the settings).
         let policy = self.engine.restriction();
         let policy_text = {
@@ -698,6 +713,29 @@ impl App {
             // The counts after it slide over as it fades in or out.
             x += w * a;
         }
+        // A queue's own limit, while some of its downloads run: "Night downloads: 512 KB/s".
+        let limited: Vec<&crate::model::Queue> = self
+            .queues
+            .iter()
+            .filter(|q| q.speed_limit_kbps > 0 && cache.rows.iter().any(|r| r.running && r.rec.queue_id == Some(q.id)))
+            .collect();
+        let queue_text = match limited.as_slice() {
+            [] => None,
+            [q] => Some(trf("sb.queue_limit", &[("name", &q.display_name()), ("speed", &util::format_speed(q.speed_limit_kbps as f64 * 1024.0))])),
+            many => Some(trf("sb.queue_limits", &[("n", &many.len())])),
+        };
+        if let Some((text, a)) = self.sb_fade(&ctx, "qlimit", queue_text) {
+            x += 10.0 * a;
+            let g = galley(text, fade(pal.accent, a));
+            let r = Rect::from_min_size(pos2(x, top), g.size());
+            if hit(ui, "qlimit", r, tr("sb.queue_limit_tip")).clicked() {
+                self.actions.push(Action::OpenQueues);
+            }
+            painter.rect_filled(r.expand2(vec2(6.0, 3.0)), 6.0, fade(pal.accent_soft, a));
+            let w = g.size().x;
+            painter.galley(r.min, g, pal.accent);
+            x += w * a;
+        }
         #[allow(deprecated)]
         egui::popup_above_or_below_widget(ui, popup_id, &speed_resp, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(190.0);
@@ -720,7 +758,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(tr("sb.limit_custom")).size(12.0).color(pal.text_dim));
                 let mut mbps = s.speed_limit_kbps as f64 / 1024.0;
-                if ui.add(egui::DragValue::new(&mut mbps).range(0.1..=1000.0).speed(0.1).max_decimals(1)).changed() {
+                if widgets::named(ui.add(egui::DragValue::new(&mut mbps).range(0.1..=1000.0).speed(0.1).max_decimals(1)), tr("sb.limit_custom")).changed() {
                     pick = Some(Some((mbps * 1024.0).round().max(1.0) as u64));
                 }
             });

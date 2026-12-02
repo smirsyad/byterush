@@ -107,6 +107,8 @@ pub enum LogEntry {
     ExtractFailed(String),
     /// Not unpacked: its checksum doesn't match.
     ExtractSkipped,
+    /// The archive was deleted after unpacking (Settings).
+    ArchiveDeleted,
 }
 
 /// Log lines kept per download.
@@ -347,7 +349,9 @@ impl Item {
     /// Forget automatic retries (the user started, paused or restarted it).
     fn clear_retry(&self) {
         self.retries.store(0, Relaxed);
-        self.retry_at.store(0, Relaxed);
+        if self.retry_at.swap(0, Relaxed) != 0 {
+            self.touch();
+        }
     }
 
     fn log(&self, e: LogEntry) {
@@ -535,8 +539,9 @@ impl Engine {
                 if let Some(mut lines) = logs.remove(&item.id).filter(|l| !l.is_empty()) {
                     // A retry that was planned before ByteRush closed still happens (at the
                     // planned time, or shortly after opening if that has passed).
+                    let last = lines.iter().rev().find(|(_, e)| *e != LogEntry::Reopened);
                     if let (Some((at, LogEntry::RetryLater { attempt, minutes, .. })), true) =
-                        (lines.last(), matches!(item.rec.lock().status, Status::Failed(_)))
+                        (last, matches!(item.rec.lock().status, Status::Failed(_)))
                     {
                         let due = (at + *minutes as i64 * 60).max(util::now_unix() + 30);
                         item.retry_at.store(due, Relaxed);
@@ -1094,6 +1099,8 @@ impl Engine {
             }
         };
         let id = inner.next_id.fetch_add(1, Relaxed);
+        // Published checksums are looked for on web servers only.
+        let web = !crate::ftp::is_ftp(&o.url);
         let rec = DownloadRecord {
             id,
             url: o.url,
@@ -1109,7 +1116,7 @@ impl Engine {
             speed_limit_kbps: 0,
             queue_id: o.queue_id,
             headers: o.headers,
-            checksum_lookup: o.checksum.is_none() && o.find_checksum && inner.settings.read().find_checksums,
+            checksum_lookup: o.checksum.is_none() && o.find_checksum && inner.settings.read().find_checksums && web,
             checksum: o.checksum,
             checksum_ok: None,
             checksum_source: o.checksum_source,
@@ -1631,6 +1638,7 @@ fn is_server_error(e: &anyhow::Error) -> bool {
     }
     let text = format!("{e:#}");
     text.contains("rate limited")
+        || text.contains("FTP server replied 4")
         || text.contains("server responded 408")
         || text.contains("server responded 429")
         || text.contains("server responded 5")
@@ -2084,6 +2092,11 @@ pub async fn probe_adaptive(client: &reqwest::Client, url: &str, headers: &Heade
 }
 
 pub async fn probe(client: &reqwest::Client, url: &str, headers: &Headers) -> Result<ProbeInfo> {
+    if crate::ftp::is_ftp(url) {
+        let u = crate::ftp::parse(url)?;
+        let (size, resumable) = crate::ftp::probe(&u).await?;
+        return Ok(ProbeInfo { size, resumable, file_name: util::filename_from_url(url).map(|n| util::sanitize_filename(&n)), checksum: None });
+    }
     let resp = with_headers(client.get(url), headers)
         .header(RANGE, "bytes=0-0")
         .send()
@@ -2170,7 +2183,8 @@ fn verify_checksum(inner: &Arc<Inner>, item: &Arc<Item>) {
     });
 }
 
-/// Waits for the checksum check to finish, then unpacks the zip next to it.
+/// Waits for the checksum check to finish, then unpacks the archive next to it (and, with
+/// Settings → Delete the archive, removes it once that worked).
 fn extract_after_check(inner: &Arc<Inner>, item: &Arc<Item>, name: String, path: &std::path::Path) {
     let deadline = Instant::now() + Duration::from_secs(600);
     while item.rec.lock().checksum_checking && Instant::now() < deadline {
@@ -2180,9 +2194,12 @@ fn extract_after_check(inner: &Arc<Inner>, item: &Arc<Item>, name: String, path:
         item.log(LogEntry::ExtractSkipped);
         return;
     }
-    match extract_zip(path) {
+    match extract_archive(path) {
         Ok((folder, files)) => {
             item.log(LogEntry::Extracted { files, folder: folder.display().to_string() });
+            if inner.settings.read().delete_after_extract && std::fs::remove_file(path).is_ok() {
+                item.log(LogEntry::ArchiveDeleted);
+            }
             inner.push_event(Event::Extracted { id: item.id, name, folder, files });
         }
         Err(e) => {
@@ -2193,21 +2210,85 @@ fn extract_after_check(inner: &Arc<Inner>, item: &Arc<Item>, name: String, path:
     }
 }
 
-/// Unpacks `zip` into a new folder beside it, named after it ("photos.zip" → "photos", or
-/// "photos (2)" if that exists). Entries that would land outside the folder are skipped.
-/// Returns the folder and how many files it wrote. On failure the half-made folder goes.
-pub(crate) fn extract_zip(zip: &std::path::Path) -> Result<(PathBuf, usize)> {
-    const MAX_ENTRIES: usize = 200_000;
-    let file = std::fs::File::open(zip).with_context(|| format!("cannot open {}", zip.display()))?;
-    let mut archive = ::zip::ZipArchive::new(std::io::BufReader::new(file)).context("not a readable zip file")?;
-    if archive.len() > MAX_ENTRIES {
-        bail!("the zip holds too many files ({})", archive.len());
+/// Archives ByteRush can unpack, by file name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ArchiveKind {
+    Zip,
+    Tar,
+    TarGz,
+    SevenZ,
+}
+
+impl ArchiveKind {
+    /// The kind, and the name without its archive extension ("data.tar.gz" → "data").
+    pub(crate) fn of(name: &str) -> Option<(Self, String)> {
+        let lower = name.to_lowercase();
+        [(".tar.gz", Self::TarGz), (".tgz", Self::TarGz), (".tar", Self::Tar), (".zip", Self::Zip), (".7z", Self::SevenZ)]
+            .into_iter()
+            .find(|(ext, _)| lower.ends_with(ext) && lower.len() > ext.len() && name.is_char_boundary(name.len() - ext.len()))
+            .map(|(ext, k)| (k, name[..name.len() - ext.len()].to_string()))
     }
-    let parent = zip.parent().map(PathBuf::from).unwrap_or_default();
-    let stem = zip.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "unpacked".into());
+}
+
+/// Where an archive entry goes inside `folder`; None for anything that would land outside it
+/// ("../", absolute paths, drive letters).
+fn inside(folder: &std::path::Path, entry: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = folder.to_path_buf();
+    let mut any = false;
+    for c in std::path::Path::new(&entry.replace('\\', "/")).components() {
+        match c {
+            Component::Normal(part) => {
+                out.push(part);
+                any = true;
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+/// Writes one archive entry's bytes to `out`, making its folders.
+fn write_entry(out: &std::path::Path, data: &mut dyn std::io::Read) -> Result<()> {
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut w = std::fs::File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
+    std::io::copy(data, &mut w).with_context(|| format!("cannot unpack {}", out.display()))?;
+    Ok(())
+}
+
+/// Unpacks a .zip, .tar, .tar.gz/.tgz or .7z into a new folder beside it, named after it
+/// ("photos.zip" → "photos", or "photos (2)" if that exists). Entries that would land outside
+/// the folder are skipped, and so are links (tar). Returns the folder and how many files it
+/// wrote. On failure the half-made folder goes.
+pub(crate) fn extract_archive(path: &std::path::Path) -> Result<(PathBuf, usize)> {
+    const MAX_ENTRIES: usize = 200_000;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (kind, stem) = ArchiveKind::of(&name).ok_or_else(|| anyhow!("not an archive ByteRush can unpack"))?;
+    let parent = path.parent().map(PathBuf::from).unwrap_or_default();
     let stem = util::sanitize_filename(&stem);
-    // Room for it, with the same reserve downloads keep.
-    let need: u64 = (0..archive.len()).filter_map(|i| archive.by_index_raw(i).ok().map(|f| f.size())).sum();
+    let open = || std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()));
+    // Room for it, with the same reserve downloads keep (sizes known up front for zip and 7z;
+    // for tar, the archive's own size).
+    let need: u64 = match kind {
+        ArchiveKind::Zip => {
+            let mut a = ::zip::ZipArchive::new(std::io::BufReader::new(open()?)).context("not a readable zip file")?;
+            if a.len() > MAX_ENTRIES {
+                bail!("the archive holds too many files ({})", a.len());
+            }
+            (0..a.len()).filter_map(|i| a.by_index_raw(i).ok().map(|f| f.size())).sum()
+        }
+        ArchiveKind::SevenZ => {
+            let r = sevenz_rust2::ArchiveReader::new(open()?, sevenz_rust2::Password::empty()).map_err(|e| anyhow!("not a readable 7z file: {e}"))?;
+            if r.archive().files.len() > MAX_ENTRIES {
+                bail!("the archive holds too many files ({})", r.archive().files.len());
+            }
+            r.archive().files.iter().map(|f| f.size()).sum()
+        }
+        ArchiveKind::Tar | ArchiveKind::TarGz => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+    };
     if let Some(free) = crate::win32::disk_free(&parent) {
         if need.saturating_add(DISK_RESERVE) > free {
             bail!("not enough disk space to unpack ({} needed)", util::format_size(need));
@@ -2220,21 +2301,66 @@ pub(crate) fn extract_zip(zip: &std::path::Path) -> Result<(PathBuf, usize)> {
     std::fs::create_dir_all(&folder).with_context(|| format!("cannot create {}", folder.display()))?;
     let result = (|| -> Result<usize> {
         let mut files = 0;
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).context("damaged zip entry")?;
-            // Never outside the folder ("../", absolute paths, drive letters).
-            let Some(rel) = entry.enclosed_name() else { continue };
-            let out = folder.join(&rel);
-            if entry.is_dir() {
-                std::fs::create_dir_all(&out)?;
-                continue;
+        match kind {
+            ArchiveKind::Zip => {
+                let mut a = ::zip::ZipArchive::new(std::io::BufReader::new(open()?)).context("not a readable zip file")?;
+                for i in 0..a.len() {
+                    let mut entry = a.by_index(i).context("damaged zip entry")?;
+                    let Some(out) = entry.enclosed_name().and_then(|rel| inside(&folder, &rel.to_string_lossy())) else { continue };
+                    if entry.is_dir() {
+                        std::fs::create_dir_all(&out)?;
+                    } else {
+                        write_entry(&out, &mut entry)?;
+                        files += 1;
+                    }
+                }
             }
-            if let Some(dir) = out.parent() {
-                std::fs::create_dir_all(dir)?;
+            ArchiveKind::Tar | ArchiveKind::TarGz => {
+                let file = std::io::BufReader::new(open()?);
+                let reader: Box<dyn std::io::Read> =
+                    if kind == ArchiveKind::TarGz { Box::new(flate2::read::GzDecoder::new(file)) } else { Box::new(file) };
+                let mut a = tar::Archive::new(reader);
+                for (n, entry) in a.entries().context("not a readable tar file")?.enumerate() {
+                    if n >= MAX_ENTRIES {
+                        bail!("the archive holds too many files");
+                    }
+                    let mut entry = entry.context("damaged tar entry")?;
+                    let rel = entry.path().context("damaged tar entry")?.to_string_lossy().to_string();
+                    let Some(out) = inside(&folder, &rel) else { continue };
+                    match entry.header().entry_type() {
+                        tar::EntryType::Directory => std::fs::create_dir_all(&out)?,
+                        tar::EntryType::Regular | tar::EntryType::Continuous => {
+                            write_entry(&out, &mut entry)?;
+                            files += 1;
+                        }
+                        // Links and devices are left out: they could point outside the folder.
+                        _ => {}
+                    }
+                }
             }
-            let mut w = std::fs::File::create(&out).with_context(|| format!("cannot create {}", out.display()))?;
-            std::io::copy(&mut entry, &mut w).with_context(|| format!("cannot unpack {}", rel.display()))?;
-            files += 1;
+            ArchiveKind::SevenZ => {
+                let mut r = sevenz_rust2::ArchiveReader::new(open()?, sevenz_rust2::Password::empty()).map_err(|e| anyhow!("not a readable 7z file: {e}"))?;
+                let mut failure: Option<anyhow::Error> = None;
+                r.for_each_entries(|entry, data| {
+                    let Some(out) = inside(&folder, entry.name()) else {
+                        std::io::copy(data, &mut std::io::sink())?;
+                        return Ok(true);
+                    };
+                    if entry.is_directory() {
+                        std::fs::create_dir_all(&out)?;
+                    } else if let Err(e) = write_entry(&out, data) {
+                        failure = Some(e);
+                        return Ok(false);
+                    } else {
+                        files += 1;
+                    }
+                    Ok(true)
+                })
+                .map_err(|e| anyhow!("cannot unpack the 7z file: {e}"))?;
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+            }
         }
         Ok(files)
     })();
@@ -2389,9 +2515,9 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
     if matches!(&event, Some(Event::Completed { .. })) {
         verify_checksum(&inner, &item);
     }
-    // Unpack a finished .zip (optional), once its checksum (if any) has been checked.
+    // Unpack a finished archive (optional), once its checksum (if any) has been checked.
     if let Some(Event::Completed { name, path, .. }) = &event {
-        if inner.settings.read().auto_extract && name.to_lowercase().ends_with(".zip") {
+        if inner.settings.read().auto_extract && ArchiveKind::of(name).is_some() {
             let (inner, item, name, path) = (inner.clone(), item.clone(), name.clone(), path.clone());
             std::thread::spawn(move || extract_after_check(&inner, &item, name, &path));
         }
@@ -2677,6 +2803,9 @@ async fn fetch_segment(
     if end != OPEN_END && pos >= end {
         return Ok(());
     }
+    if crate::ftp::is_ftp(&url) {
+        return fetch_segment_ftp(inner, item, idx, token, &url, &path, pos).await;
+    }
 
     let mut req = with_headers(inner.parts.get(&url), &headers);
     if resumable {
@@ -2750,6 +2879,78 @@ async fn fetch_segment(
         }
     }
 
+    let mut r = item.rec.lock();
+    let s = &mut r.segments[idx];
+    if s.is_open() {
+        s.end = s.pos();
+        return Ok(());
+    }
+    if s.pos() < s.end {
+        bail!("connection closed early");
+    }
+    Ok(())
+}
+
+/// `fetch_segment` over FTP: one control and one data connection from `pos`.
+async fn fetch_segment_ftp(inner: &Inner, item: &Item, idx: usize, token: &CancellationToken, url: &str, path: &std::path::Path, pos: u64) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let u = crate::ftp::parse(url)?;
+    let opened = tokio::select! {
+        r = crate::ftp::open_at(&u, pos) => r,
+        _ = token.cancelled() => bail!("cancelled"),
+    };
+    // A connection limit is handled like HTTP 429: carry on with fewer connections.
+    let (_control, mut data) = opened.map_err(|e| {
+        if e.downcast_ref::<crate::ftp::TooMany>().is_some() {
+            anyhow::Error::from(Throttled(StatusCode::SERVICE_UNAVAILABLE))
+        } else {
+            e
+        }
+    })?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let queue_limit = inner.queue_limiter(item);
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut buf: Vec<u8> = Vec::with_capacity(WRITE_BUF);
+    let mut last_flush = Instant::now();
+    loop {
+        let read = tokio::select! {
+            r = tokio::time::timeout(Duration::from_secs(40), data.read(&mut chunk)) => r,
+            _ = token.cancelled() => {
+                flush_part(item, idx, &file, &mut buf)?;
+                bail!("cancelled");
+            }
+        };
+        let n = match read {
+            Err(_) => {
+                flush_part(item, idx, &file, &mut buf)?;
+                bail!("timed out");
+            }
+            Ok(Err(e)) => {
+                flush_part(item, idx, &file, &mut buf)?;
+                return Err(anyhow::Error::from(e).context("connection lost"));
+            }
+            Ok(Ok(0)) => {
+                flush_part(item, idx, &file, &mut buf)?;
+                break;
+            }
+            Ok(Ok(n)) => n,
+        };
+        item.limiter.acquire(n).await;
+        if let Some(q) = &queue_limit {
+            q.acquire(n).await;
+        }
+        inner.global.acquire(n).await;
+        buf.extend_from_slice(&chunk[..n]);
+        if (buf.len() >= WRITE_BUF || last_flush.elapsed() >= FLUSH_EVERY) && flush_part(item, idx, &file, &mut buf)? {
+            return Ok(());
+        }
+        if buf.is_empty() {
+            last_flush = Instant::now();
+        }
+    }
     let mut r = item.rec.lock();
     let s = &mut r.segments[idx];
     if s.is_open() {

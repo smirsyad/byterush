@@ -4,6 +4,7 @@ mod autostart;
 mod checksum;
 mod dropzone;
 mod engine;
+mod ftp;
 mod i18n;
 mod integration;
 mod model;
@@ -185,7 +186,7 @@ fn cli_links() -> Vec<String> {
                 }
             }
             "--autostart" | "--new" | "--paste" | "--open-folder" => {}
-            _ if s.starts_with("http://") || s.starts_with("https://") => links.extend(dropzone::links_in(&s)),
+            _ if s.starts_with("http://") || s.starts_with("https://") || ftp::is_ftp(&s) => links.extend(dropzone::links_in(&s)),
             _ => {
                 let p = std::path::PathBuf::from(&a);
                 if p.is_file() {

@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}, {n} unduhan, ditampilkan",
   "grp.a11y_folded": "{name}, {n} unduhan, dilipat",
 
-  "set.extract": "Ekstrak file zip",
-  "set.extract_sub": "Unduhan .zip yang selesai diekstrak ke folder dengan nama yang sama (file zip tetap disimpan)",
+  "set.extract": "Ekstrak arsip",
+  "set.extract_sub": "Unduhan .zip, .7z, .tar, dan .tar.gz yang selesai diekstrak ke folder dengan nama yang sama",
   "toast.extracted": "{name} diekstrak ({n} file)",
   "toast.extract_failed": "Tidak dapat mengekstrak {name}: {error}",
   "log.extracted": "{n} file diekstrak ke {folder}",
@@ -564,5 +564,20 @@
 
   "jump.new": "Unduhan baru",
   "jump.paste": "Unduh tautan yang disalin",
-  "jump.folder": "Buka folder unduhan"
+  "jump.folder": "Buka folder unduhan",
+
+  "list.retry_in": "Mencoba lagi dalam {n} menit",
+  "sb.retrying": "{n} segera dicoba lagi",
+  "sb.retrying_tip": "Unduhan gagal yang akan dicoba lagi. Klik untuk melihatnya",
+  "sb.queue_limit": "{name}: {speed}",
+  "sb.queue_limits": "{n} antrean dibatasi",
+  "sb.queue_limit_tip": "Batas kecepatan antrean. Klik untuk mengubahnya",
+  "q.limit_on": "Batas kecepatan {speed}, dibagi oleh unduhannya",
+
+  "set.extract_delete": "Hapus arsip setelah diekstrak",
+  "set.extract_delete_sub": "Hanya jika semua berhasil diekstrak; jika gagal, arsip tetap disimpan",
+  "log.archive_deleted": "Arsip dihapus setelah diekstrak",
+
+  "a11y.hours": "{what}, jam",
+  "a11y.minutes": "{what}, menit"
 }

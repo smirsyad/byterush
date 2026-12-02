@@ -2,7 +2,8 @@ use super::anim::{self, fade, lerp_color};
 use super::app::{Action, App, Filter, RowCache};
 use super::theme::{self, Palette};
 use super::widgets::{self, paint_text, Icon};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
+use crate::util;
 use crate::model::Category;
 use egui::{pos2, vec2, Align2, Color32, FontId, Id, Rect, ScrollArea, Sense, Shape, Ui};
 
@@ -17,6 +18,8 @@ struct NavItem<'a> {
     live: bool,
     /// Hidden items fold away smoothly instead of popping out of the list.
     visible: bool,
+    /// Shown on hover (e.g. a queue's speed limit).
+    tip: Option<String>,
 }
 
 impl App {
@@ -58,7 +61,7 @@ impl App {
                     (Filter::Unfinished, "⏳", tr("nav.unfinished"), unfinished, pal.warning, false),
                 ];
                 for (filter, icon, label, count, color, live) in library {
-                    let r = self.nav_item(ui, pal, NavItem { filter, icon, label, count, color, live, visible: true }, now);
+                    let r = self.nav_item(ui, pal, NavItem { filter, icon, label, count, color, live, visible: true, tip: None }, now);
                     track(r, filter, self);
                 }
 
@@ -74,6 +77,7 @@ impl App {
                         color: theme::category_color(c),
                         live: false,
                         visible: count > 0 || self.filter == filter,
+                        tip: None,
                     };
                     let r = self.nav_item(ui, pal, item, now);
                     track(r, filter, self);
@@ -85,7 +89,9 @@ impl App {
                 for q in self.queues.clone() {
                     let count = cache.counts.queues.get(&q.id).copied().unwrap_or(0);
                     let filter = Filter::Queue(q.id);
-                    let item = NavItem { filter, icon: "☰", label: q.display_name(), count, color: pal.accent, live: q.active, visible: true };
+                    let tip = (q.speed_limit_kbps > 0)
+                        .then(|| trf("q.limit_on", &[("speed", &util::format_speed(q.speed_limit_kbps as f64 * 1024.0))]));
+                    let item = NavItem { filter, icon: "☰", label: q.display_name(), count, color: pal.accent, live: q.active, visible: true, tip };
                     let r = self.nav_item(ui, pal, item, now);
                     track(r, filter, self);
                 }
@@ -191,7 +197,12 @@ impl App {
         if resp.clicked() {
             self.filter = item.filter;
         }
-        let resp = if n > 0.5 { resp.on_hover_text(format!("{}  ({})", item.label, item.count)) } else { resp };
+        let resp = match (&item.tip, n > 0.5) {
+            (Some(t), true) => resp.on_hover_text(format!("{}  ({})\n{t}", item.label, item.count)),
+            (Some(t), false) => resp.on_hover_text(t),
+            (None, true) => resp.on_hover_text(format!("{}  ({})", item.label, item.count)),
+            (None, false) => resp,
+        };
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         (shown > 0.99).then_some(rect)
     }

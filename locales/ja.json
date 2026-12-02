@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}、{n} 件のダウンロード、展開",
   "grp.a11y_folded": "{name}、{n} 件のダウンロード、折りたたみ",
 
-  "set.extract": "zip ファイルを展開",
-  "set.extract_sub": "完了した .zip ダウンロードを同じ名前のフォルダーに展開します（zip は残ります）",
+  "set.extract": "アーカイブを展開",
+  "set.extract_sub": "完了した .zip、.7z、.tar、.tar.gz のダウンロードを同じ名前のフォルダーに展開します",
   "toast.extracted": "{name} を展開しました（{n} 個のファイル）",
   "toast.extract_failed": "{name} を展開できません: {error}",
   "log.extracted": "{folder} に {n} 個のファイルを展開しました",
@@ -564,5 +564,20 @@
 
   "jump.new": "新しいダウンロード",
   "jump.paste": "コピーしたリンクをダウンロード",
-  "jump.folder": "ダウンロード フォルダーを開く"
+  "jump.folder": "ダウンロード フォルダーを開く",
+
+  "list.retry_in": "{n} 分後に再試行",
+  "sb.retrying": "{n} 件がまもなく再試行",
+  "sb.retrying_tip": "再試行される失敗したダウンロード。クリックで表示",
+  "sb.queue_limit": "{name}: {speed}",
+  "sb.queue_limits": "{n} 個のキューを制限中",
+  "sb.queue_limit_tip": "キューごとの速度制限。クリックで変更",
+  "q.limit_on": "速度制限 {speed}（ダウンロード間で共有）",
+
+  "set.extract_delete": "展開後にアーカイブを削除",
+  "set.extract_delete_sub": "すべて展開できた場合のみ。失敗した場合は残します",
+  "log.archive_deleted": "展開後にアーカイブを削除しました",
+
+  "a11y.hours": "{what}、時",
+  "a11y.minutes": "{what}、分"
 }

@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}, {n} téléchargements, affiché",
   "grp.a11y_folded": "{name}, {n} téléchargements, replié",
 
-  "set.extract": "Décompresser les fichiers zip",
-  "set.extract_sub": "Les téléchargements .zip terminés sont décompressés dans un dossier du même nom (le zip est conservé)",
+  "set.extract": "Décompresser les archives",
+  "set.extract_sub": "Les téléchargements .zip, .7z, .tar et .tar.gz terminés sont décompressés dans un dossier du même nom",
   "toast.extracted": "{name} décompressé ({n} fichiers)",
   "toast.extract_failed": "Impossible de décompresser {name} : {error}",
   "log.extracted": "{n} fichiers décompressés dans {folder}",
@@ -564,5 +564,20 @@
 
   "jump.new": "Nouveau téléchargement",
   "jump.paste": "Télécharger le lien copié",
-  "jump.folder": "Ouvrir le dossier des téléchargements"
+  "jump.folder": "Ouvrir le dossier des téléchargements",
+
+  "list.retry_in": "Nouvel essai dans {n} min",
+  "sb.retrying": "{n} bientôt réessayés",
+  "sb.retrying_tip": "Téléchargements échoués qui seront réessayés. Cliquez pour les voir",
+  "sb.queue_limit": "{name} : {speed}",
+  "sb.queue_limits": "{n} files limitées",
+  "sb.queue_limit_tip": "La limite propre d'une file. Cliquez pour la modifier",
+  "q.limit_on": "Limite de {speed}, partagée par ses téléchargements",
+
+  "set.extract_delete": "Supprimer l'archive après décompression",
+  "set.extract_delete_sub": "Seulement si tout a été décompressé ; en cas d'échec, elle est conservée",
+  "log.archive_deleted": "Archive supprimée après décompression",
+
+  "a11y.hours": "{what}, heures",
+  "a11y.minutes": "{what}, minutes"
 }

@@ -554,8 +554,8 @@
   "grp.a11y_open": "{name}，{n} 个下载，已展开",
   "grp.a11y_folded": "{name}，{n} 个下载，已折叠",
 
-  "set.extract": "解压 zip 文件",
-  "set.extract_sub": "完成的 .zip 下载会解压到同名文件夹中（保留 zip 文件）",
+  "set.extract": "解压压缩包",
+  "set.extract_sub": "完成的 .zip、.7z、.tar 和 .tar.gz 下载会解压到同名文件夹中",
   "toast.extracted": "已解压 {name}（{n} 个文件）",
   "toast.extract_failed": "无法解压 {name}：{error}",
   "log.extracted": "已将 {n} 个文件解压到 {folder}",
@@ -564,5 +564,20 @@
 
   "jump.new": "新建下载",
   "jump.paste": "下载已复制的链接",
-  "jump.folder": "打开下载文件夹"
+  "jump.folder": "打开下载文件夹",
+
+  "list.retry_in": "{n} 分钟后重试",
+  "sb.retrying": "{n} 个即将重试",
+  "sb.retrying_tip": "将重新尝试的失败下载。点击查看",
+  "sb.queue_limit": "{name}：{speed}",
+  "sb.queue_limits": "{n} 个队列已限速",
+  "sb.queue_limit_tip": "队列自己的速度限制。点击更改",
+  "q.limit_on": "速度限制 {speed}，由其下载共享",
+
+  "set.extract_delete": "解压后删除压缩包",
+  "set.extract_delete_sub": "仅在全部解压成功后删除；解压失败则保留",
+  "log.archive_deleted": "解压后已删除压缩包",
+
+  "a11y.hours": "{what}，小时",
+  "a11y.minutes": "{what}，分钟"
 }

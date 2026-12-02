@@ -741,7 +741,7 @@ impl App {
             return;
         }
         if let Some(text) = paste {
-            if text.contains("http://") || text.contains("https://") {
+            if text.contains("http://") || text.contains("https://") || text.contains("ftp://") {
                 self.open_add(text, None, Headers::new());
             }
         }
@@ -1313,7 +1313,7 @@ impl eframe::App for App {
                 command::NEW => self.actions.push(Action::OpenAdd),
                 command::PASTE => {
                     let text = crate::win32::clipboard_text().unwrap_or_default();
-                    if text.contains("http://") || text.contains("https://") {
+                    if text.contains("http://") || text.contains("https://") || text.contains("ftp://") {
                         self.open_add(text, None, Headers::new());
                     } else {
                         self.actions.push(Action::OpenAdd);

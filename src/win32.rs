@@ -494,9 +494,13 @@ mod imp {
             let index = if added { 16 } else { 15 };
             let hr = vcall::<unsafe extern "system" fn(isize, isize, u32, *const ThumbButton) -> i32>(tb, index)(tb, h, 2, buttons.as_ptr());
             let ok = hr >= 0;
-            if !added {
-                crate::perf::note(&format!("taskbar: preview buttons {}", if ok { "added".to_string() } else { format!("not added ({hr:#x})") }));
-            }
+            crate::perf::note(&format!(
+                "taskbar: preview buttons {} (pause {}, resume {}){}",
+                if added { "updated" } else { "added" },
+                if can_pause { "on" } else { "off" },
+                if can_resume { "on" } else { "off" },
+                if ok { String::new() } else { format!(" FAILED {hr:#x}") }
+            ));
             if ok {
                 THUMBS_ADDED.store(true, Ordering::Relaxed);
                 THUMB_LAST.with(|l| l.set(state));

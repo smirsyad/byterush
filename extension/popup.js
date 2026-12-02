@@ -43,6 +43,46 @@ async function init() {
   [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   setStatus(await BR.ping(s.port), s.port);
   $("link").focus();
+  if (activeTab && /^https?:/i.test(activeTab.url || "")) showVideos();
+}
+
+/** A file name for a video: the link's own if it has one, else the page title. */
+function videoName(url, title) {
+  const last = decodeURIComponent((url.split(/[?#]/)[0].split("/").pop() || "").trim());
+  if (/\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(last) && last.length > 4) return last;
+  const ext = (url.match(/\.(mp4|m4v|webm|mov|mkv|ogv)(?:[?#]|$)/i) || [, "mp4"])[1].toLowerCase();
+  const base = (title || "video").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "video";
+  return `${base}.${ext}`;
+}
+
+async function showVideos() {
+  const found = (await chrome.runtime.sendMessage({ type: "videos", tabId: activeTab.id })) || { videos: [] };
+  const list = $("videoList");
+  list.textContent = "";
+  for (const v of found.videos) {
+    const name = videoName(v.url, v.title);
+    const row = document.createElement("div");
+    row.className = "video";
+    const label = document.createElement("span");
+    label.className = "name";
+    label.textContent = name;
+    label.title = v.url;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.textContent = "Download";
+    btn.setAttribute("aria-label", `Download ${name}`);
+    btn.disabled = !online;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      const res = await chrome.runtime.sendMessage({ type: "send", urls: [v.url], name, referrer: activeTab.url, tabId: activeTab.id });
+      btn.disabled = !online;
+      toast(res && res.ok ? "Sent. Confirm it in ByteRush" : (res && res.error) || "Failed", res && res.ok ? "ok" : "err");
+    });
+    row.append(label, btn);
+    list.append(row);
+  }
+  $("streamed").hidden = !found.streamed;
+  $("videos").classList.toggle("has", found.videos.length > 0 || !!found.streamed);
 }
 
 $("capture").addEventListener("click", async () => {

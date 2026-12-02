@@ -23,6 +23,8 @@ pub(crate) struct RowData {
     pub speed: f64,
     pub running: bool,
     pub waiting: bool,
+    /// A failed download's automatic retry is due then (unix seconds).
+    pub retry_at: Option<i64>,
     pub downloaded: u64,
     pub category: Category,
     pub host: String,
@@ -43,6 +45,7 @@ impl RowData {
             speed: 0.0,
             running: false,
             waiting: false,
+            retry_at: None,
             rec,
         };
         row.refresh_live(item, active_queues);
@@ -62,6 +65,7 @@ impl RowData {
 
     fn refresh_live(&mut self, item: &Item, active_queues: &HashSet<u64>) {
         self.running = item.is_running();
+        self.retry_at = item.retry_at().filter(|_| !self.running);
         self.speed = if self.running { item.stats.lock().speed } else { 0.0 };
         self.downloaded = self.rec.downloaded();
         self.waiting = !self.running
@@ -146,6 +150,8 @@ pub(crate) struct Counts {
     pub done: usize,
     pub unfinished: usize,
     pub waiting: usize,
+    /// Failed downloads waiting for their automatic retry.
+    pub retrying: usize,
     pub categories: HashMap<Category, usize>,
     pub queues: HashMap<u64, usize>,
 }
@@ -287,6 +293,9 @@ impl RowCache {
                 }
                 if r.waiting {
                     c.waiting += 1;
+                }
+                if r.retry_at.is_some() {
+                    c.retrying += 1;
                 }
                 *c.categories.entry(r.category).or_default() += 1;
                 if let Some(q) = r.rec.queue_id {
