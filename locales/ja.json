@@ -579,5 +579,7 @@
   "log.archive_deleted": "展開後にアーカイブを削除しました",
 
   "a11y.hours": "{what}、時",
-  "a11y.minutes": "{what}、分"
+  "a11y.minutes": "{what}、分",
+
+  "sb.new_best": "最高記録: {speed}"
 }

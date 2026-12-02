@@ -385,6 +385,8 @@ pub struct Settings {
     pub details_h: f32,
     /// The details panel's last tab (Info, Connections, Log).
     pub details_tab: usize,
+    /// The fastest total speed seen (bytes/s), for the "New best" moment.
+    pub best_speed: f64,
     /// Date groups folded away in the list (bit 0 Today, 1 Yesterday, 2 This week, 3 Earlier).
     pub collapsed_groups: u8,
     /// Confetti when a download over 1 GB or a whole queue finishes.
@@ -514,6 +516,7 @@ impl Default for Settings {
             details_h: 246.0,
             details_tab: 0,
             collapsed_groups: 0,
+            best_speed: 0.0,
             celebrate: false,
             auto_resume: true,
             retry_failed: true,

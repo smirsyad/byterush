@@ -579,5 +579,7 @@
   "log.archive_deleted": "Archive deleted after unpacking",
 
   "a11y.hours": "{what}, hours",
-  "a11y.minutes": "{what}, minutes"
+  "a11y.minutes": "{what}, minutes",
+
+  "sb.new_best": "New best: {speed}"
 }

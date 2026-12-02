@@ -579,5 +579,7 @@
   "log.archive_deleted": "Archive supprimée après décompression",
 
   "a11y.hours": "{what}, heures",
-  "a11y.minutes": "{what}, minutes"
+  "a11y.minutes": "{what}, minutes",
+
+  "sb.new_best": "Nouveau record : {speed}"
 }

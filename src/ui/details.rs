@@ -124,7 +124,10 @@ impl App {
             paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, tr("det.checksum"), 12.0, pal.text_faint, label_w - 6.0);
             let mut vx = area.left() + label_w;
             if let Some(ok) = row.rec.checksum_ok.filter(|_| row.rec.checksum.is_some()) {
-                widgets::paint_mark(&painter, pos2(vx + 4.5, y0 + 38.0 + 8.0), 9.0, ok, col);
+                // Stamps in when the check finishes (the list's mark does the same).
+                let st = widgets::appear_t(&ctx, Id::new(("ck_stamp_det", row.id)), Some(ok), now);
+                let scale = if ok && st < 1.0 { anim::ease_out_back(st).max(0.05) } else { 1.0 };
+                widgets::paint_mark(&painter, pos2(vx + 4.5, y0 + 38.0 + 8.0), 9.0 * scale, ok, col);
                 vx += 15.0;
             }
             let r = paint_text(&painter, pos2(vx, y0 + 38.0), Align2::LEFT_TOP, &text, 12.0, col, left_w - (vx - area.left()) - 4.0);

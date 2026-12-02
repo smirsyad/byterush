@@ -579,5 +579,7 @@
   "log.archive_deleted": "Archiv nach dem Entpacken gelöscht",
 
   "a11y.hours": "{what}, Stunden",
-  "a11y.minutes": "{what}, Minuten"
+  "a11y.minutes": "{what}, Minuten",
+
+  "sb.new_best": "Neuer Rekord: {speed}"
 }

@@ -20,6 +20,8 @@ struct NavItem<'a> {
     visible: bool,
     /// Shown on hover (e.g. a queue's speed limit).
     tip: Option<String>,
+    /// Overall progress (0..1) drawn as a ring around the icon (Downloading, while running).
+    ring: Option<f32>,
 }
 
 impl App {
@@ -35,6 +37,16 @@ impl App {
 
         let c = &cache.counts;
         let (all, active, done, unfinished) = (c.all, c.active, c.done, c.unfinished);
+        // How far the running downloads are together (those with a known size).
+        let ring = cache.any_running.then(|| {
+            let (got, total) = cache
+                .rows
+                .iter()
+                .filter(|r| r.running)
+                .filter_map(|r| r.rec.total_size.map(|t| (r.downloaded, t)))
+                .fold((0u64, 0u64), |(g, t), (d, s)| (g + d.min(s), t + s));
+            if total > 0 { got as f32 / total as f32 } else { 0.0 }
+        });
 
         ScrollArea::vertical()
             .drag_to_scroll(false)
@@ -61,7 +73,7 @@ impl App {
                     (Filter::Unfinished, "⏳", tr("nav.unfinished"), unfinished, pal.warning, false),
                 ];
                 for (filter, icon, label, count, color, live) in library {
-                    let r = self.nav_item(ui, pal, NavItem { filter, icon, label, count, color, live, visible: true, tip: None }, now);
+                    let r = self.nav_item(ui, pal, NavItem { filter, icon, label, count, color, live, visible: true, tip: None, ring: (filter == Filter::Active).then_some(ring).flatten() }, now);
                     track(r, filter, self);
                 }
 
@@ -78,6 +90,7 @@ impl App {
                         live: false,
                         visible: count > 0 || self.filter == filter,
                         tip: None,
+                        ring: None,
                     };
                     let r = self.nav_item(ui, pal, item, now);
                     track(r, filter, self);
@@ -91,7 +104,7 @@ impl App {
                     let filter = Filter::Queue(q.id);
                     let tip = (q.speed_limit_kbps > 0)
                         .then(|| trf("q.limit_on", &[("speed", &util::format_speed(q.speed_limit_kbps as f64 * 1024.0))]));
-                    let item = NavItem { filter, icon: "☰", label: q.display_name(), count, color: pal.accent, live: q.active, visible: true, tip };
+                    let item = NavItem { filter, icon: "☰", label: q.display_name(), count, color: pal.accent, live: q.active, visible: true, tip, ring: None };
                     let r = self.nav_item(ui, pal, item, now);
                     track(r, filter, self);
                 }
@@ -143,8 +156,26 @@ impl App {
         let n = self.nav_narrow;
         let wide = 1.0 - n;
         let nudge = (hover * 2.0 + s * 2.0) * wide;
+        let icon_at = pos2(egui::lerp(rect.left() + 18.0..=rect.center().x, n) + nudge, rect.center().y);
+        // A thin ring around the icon fills with the running downloads' overall progress.
+        let ring_vis = anim::bool_anim(&ctx, id.with("ring"), item.ring.is_some(), 8.0);
+        if ring_vis > 0.01 {
+            let frac = anim::smooth_live(&ctx, id.with("ring_p"), item.ring.unwrap_or(1.0), 3.0).clamp(0.0, 1.0);
+            let r = 10.5;
+            painter.circle_stroke(icon_at, r, egui::Stroke::new(1.6f32, fade(pal.track, ring_vis * alpha)));
+            if frac > 0.002 {
+                let steps = (48.0 * frac).ceil().max(2.0) as usize;
+                let pts: Vec<egui::Pos2> = (0..=steps)
+                    .map(|k| {
+                        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * k as f32 / steps as f32;
+                        icon_at + egui::vec2(a.cos(), a.sin()) * r
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(pts, egui::Stroke::new(1.8f32, fade(pal.accent, ring_vis * alpha))));
+            }
+        }
         painter.text(
-            pos2(egui::lerp(rect.left() + 18.0..=rect.center().x, n) + nudge, rect.center().y),
+            icon_at,
             Align2::CENTER_CENTER,
             item.icon,
             FontId::proportional(14.0),

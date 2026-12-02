@@ -84,6 +84,26 @@ pub fn a11y_label(ui: &Ui, rect: Rect, id: Id, text: impl Into<String>) {
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
 }
 
+/// A result mark appearing: 0 when it just appeared, 1 once settled (and always 1 for a mark
+/// that was already there when first drawn). `state` is what the mark shows now.
+pub fn appear_t(ctx: &egui::Context, id: Id, state: Option<bool>, now: f64) -> f32 {
+    let (prev, since) = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with(id, || (state, f64::NEG_INFINITY));
+        let prev = e.0;
+        if prev.is_none() && state.is_some() {
+            e.1 = now;
+        }
+        e.0 = state;
+        (prev, e.1)
+    });
+    let _ = prev;
+    let t = anim::progress(now, since, 0.55);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    t
+}
+
 /// Where `query` occurs in `text`, ignoring case (byte range into `text`). None for an empty
 /// query, no match, or text whose lowercase form doesn't line up byte for byte.
 pub fn find_ignore_case(text: &str, query: &str) -> Option<(usize, usize)> {
@@ -807,6 +827,8 @@ pub enum Icon {
     Remove,
     /// Clear the list (lines with a cross).
     ClearList,
+    /// Play that folds into pause: `on` (0..1) is how far (0 play, 1 pause).
+    PlayPause,
 }
 
 /// Draws `icon` centred on `c` inside a `size`-pixel box.
@@ -837,6 +859,15 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
             // Leans forward a little.
             let (s, dx) = (1.0 + 0.08 * k, 0.1 * k);
             p.add(Shape::convex_polygon(vec![pt(-0.5 * s + dx, -0.8 * s), pt(0.8 * s + dx, 0.0), pt(-0.5 * s + dx, 0.8 * s)], col, Stroke::NONE));
+        }
+        Icon::PlayPause => {
+            // The triangle's two halves slide into the two bars (and back).
+            let t = if anim::enabled() { anim::ease_in_out(on) } else { on.round() };
+            let lerp = |a: (f32, f32), b: (f32, f32)| pt(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let left = [((-0.5, -0.8), (-0.65, -0.75)), ((0.15, -0.42), (-0.15, -0.75)), ((0.15, 0.42), (-0.15, 0.75)), ((-0.5, 0.8), (-0.65, 0.75))];
+            let right = [((0.15, -0.42), (0.15, -0.75)), ((0.8, 0.0), (0.65, -0.75)), ((0.8, 0.0), (0.65, 0.75)), ((0.15, 0.42), (0.15, 0.75))];
+            p.add(Shape::convex_polygon(left.iter().map(|(a, b)| lerp(*a, *b)).collect(), col, Stroke::NONE));
+            p.add(Shape::convex_polygon(right.iter().map(|(a, b)| lerp(*a, *b)).collect(), col, Stroke::NONE));
         }
         Icon::Pause => {
             // The bars step apart.
@@ -955,6 +986,13 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
 
 /// Square icon button with animated hover/press, an optional "on" state and a tooltip.
 pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, enabled: bool, on: bool) -> Response {
+    icon_button_ex(ui, pal, id, icon, tip, enabled, on, 0.0)
+}
+
+/// `icon_button` with an extra gesture (0..1) played on its icon, e.g. the bin's lid bumping
+/// as removed rows land in it.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_button_ex(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, enabled: bool, on: bool, gesture: f32) -> Response {
     let (_, rect) = ui.allocate_space(vec2(34.0, 34.0));
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
@@ -970,7 +1008,7 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, tip: &str, en
         painter.rect_filled(bg, 9.0, fill);
     }
     let col = lerp_color(lerp_color(pal.text_dim, pal.text, hover), pal.accent, onf);
-    paint_icon_anim(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)), hover, onf);
+    paint_icon_anim(painter, rect.center() - vec2(0.0, hover * 0.8), 16.0 - press * 1.5, icon, fade(col, mix(0.3, 1.0, en)), hover.max(gesture), onf);
     if resp.has_focus() {
         focus_ring(painter, rect.shrink(1.0), 9.0, pal);
     }

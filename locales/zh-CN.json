@@ -579,5 +579,7 @@
   "log.archive_deleted": "解压后已删除压缩包",
 
   "a11y.hours": "{what}，小时",
-  "a11y.minutes": "{what}，分钟"
+  "a11y.minutes": "{what}，分钟",
+
+  "sb.new_best": "新纪录：{speed}"
 }

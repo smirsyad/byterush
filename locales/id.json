@@ -579,5 +579,7 @@
   "log.archive_deleted": "Arsip dihapus setelah diekstrak",
 
   "a11y.hours": "{what}, jam",
-  "a11y.minutes": "{what}, menit"
+  "a11y.minutes": "{what}, menit",
+
+  "sb.new_best": "Rekor baru: {speed}"
 }

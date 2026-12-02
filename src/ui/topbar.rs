@@ -59,6 +59,30 @@ impl App {
             } else {
                 (0.0, 0.0, 1.0)
             };
+            // "All done": when the last running download finishes, the logo hops once and a
+            // green ring spreads from it.
+            if self.was_running && !cache.any_running && cache.counts.active == 0 && now - self.last_completed_at < 3.0 {
+                self.done_at = Some(now);
+            }
+            if self.was_running && !cache.any_running && self.best_speed > self.settings.best_speed {
+                // The session's best is kept once downloads stop.
+                let mut s = self.settings.clone();
+                s.best_speed = self.best_speed;
+                self.engine.update_settings(s.clone());
+                self.settings = s;
+            }
+            self.was_running = cache.any_running;
+            let mut logo_dy = logo_dy;
+            if let Some(d) = self.done_at {
+                let t = anim::progress(now, d, 0.9);
+                if t < 1.0 {
+                    logo_dy -= 7.0 * (t * std::f32::consts::PI).sin() * (1.0 - t);
+                    p.circle_stroke(logo.center(), 15.0 + 16.0 * t, Stroke::new(2.0 * (1.0 - t), fade(pal.success, 0.7 * (1.0 - t))));
+                    ctx.request_repaint();
+                } else {
+                    self.done_at = None;
+                }
+            }
             let logo = logo.translate(vec2(0.0, logo_dy));
             if wide > 0.01 {
                 self.brand_sparkline(&ctx, p, brand, pal, cache, now);
@@ -145,7 +169,18 @@ impl App {
         if icon_button(ui, pal, Id::new("tb_pause"), Icon::Pause, tr("tb.pause_tip"), can_pause, false).clicked() {
             self.actions.push(Action::Pause(ids.clone()));
         }
-        if icon_button(ui, pal, Id::new("tb_delete"), Icon::Trash, tr("tb.delete_tip"), !ids.is_empty(), false).clicked() {
+        // The bin's lid bumps as removed rows land in it.
+        let now = ui.ctx().input(|i| i.time);
+        let bump_t = ((now - self.bin_bump_at) / 0.45) as f32;
+        let bump = if (0.0..1.0).contains(&bump_t) {
+            ui.ctx().request_repaint();
+            (bump_t * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+        let del = widgets::icon_button_ex(ui, pal, Id::new("tb_delete"), Icon::Trash, tr("tb.delete_tip"), !ids.is_empty(), false, bump);
+        self.bin_rect = Some(del.rect);
+        if del.clicked() {
             self.actions.push(Action::Remove(ids.clone()));
         }
         let end = ui.cursor().left() - 4.0;
@@ -690,6 +725,49 @@ impl App {
         painter.add(egui::Shape::line(vec![pos2(ax - 3.5, mid), pos2(ax, mid + 3.8), pos2(ax + 3.5, mid)], stroke));
         painter.galley(pos2(x + 15.0, top), speed, pal.text);
         x += 15.0 + speed_w;
+        // A new best total speed (held for 2 s, above 1 MB/s): "New best" glints by the speed.
+        let total = cache.total_speed;
+        if total > self.best_speed.max(1024.0 * 1024.0) {
+            let since = *self.record_since.get_or_insert(now);
+            if now - since >= 2.0 {
+                let first = self.settings.best_speed > 0.0;
+                self.best_speed = total;
+                // Once a minute at most, and not for the very first measurement ever.
+                if first && self.record_shown.is_none_or(|(at, _)| now - at > 60.0) {
+                    self.record_shown = Some((now, total));
+                }
+            }
+        } else {
+            self.record_since = None;
+            if self.settings.best_speed == 0.0 && total > 1024.0 * 1024.0 {
+                self.best_speed = self.best_speed.max(total);
+            }
+        }
+        let record_text = self
+            .record_shown
+            .filter(|(at, _)| now - at < 5.0)
+            .map(|(_, sp)| trf("sb.new_best", &[("speed", &util::format_speed(sp))]));
+        if let Some((text, a)) = self.sb_fade(&ctx, "record", record_text) {
+            x += 10.0 * a;
+            let g = galley(text, fade(pal.success, a));
+            let r = Rect::from_min_size(pos2(x, top), g.size());
+            let pill = r.expand2(vec2(6.0, 3.0));
+            painter.rect_filled(pill, 6.0, fade(pal.success, 0.14 * a));
+            // One glint sweeps across it.
+            if let Some((at, _)) = self.record_shown {
+                let gt = anim::progress(now, at, 0.9);
+                if gt < 1.0 {
+                    let gx = pill.left() + (pill.width() + 24.0) * gt - 12.0;
+                    let glint = Rect::from_min_max(pos2(gx - 10.0, pill.top()), pos2(gx + 10.0, pill.bottom())).intersect(pill);
+                    painter.rect_filled(glint, 4.0, fade(egui::Color32::WHITE, 0.18 * a * (1.0 - gt)));
+                    ctx.request_repaint();
+                }
+            }
+            let w = g.size().x;
+            painter.galley(r.min, g, pal.success);
+            x += w * a;
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         // The limit, when one is on (click: the same menu).
         // The timed limit, while it applies and is the lower one, says until when.
         let limit_text = match self.engine.timed_limit_now() {

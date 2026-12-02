@@ -809,6 +809,95 @@ mod imp {
         }
     }
 
+    /// The picture under the pointer while a file is dragged out: Windows' own icon for it.
+    /// Several files: the first one's icon, slightly stacked.
+    unsafe fn set_drag_image(data: *mut core::ffi::c_void, first: &std::path::Path, count: usize) {
+        const CLSID_DRAG_DROP_HELPER: Guid = Guid(0x4657_278A, 0x411B, 0x11D2, [0x83, 0x9A, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0]);
+        const IID_IDRAG_SOURCE_HELPER: Guid = Guid(0xDE5B_F786, 0x477A, 0x11D2, [0x83, 0x9D, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0]);
+        #[repr(C)]
+        struct BitmapInfo {
+            size: u32,
+            width: i32,
+            height: i32,
+            planes: u16,
+            bit_count: u16,
+            compression: u32,
+            size_image: u32,
+            xppm: i32,
+            yppm: i32,
+            clr_used: u32,
+            clr_important: u32,
+            colors: [u32; 4],
+        }
+        #[repr(C)]
+        struct DragImage {
+            cx: i32,
+            cy: i32,
+            x: i32,
+            y: i32,
+            bitmap: isize,
+            key: u32,
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateDIBSection(dc: isize, info: *const BitmapInfo, usage: u32, bits: *mut *mut u8, section: isize, offset: u32) -> isize;
+            fn DeleteObject(o: isize) -> i32;
+        }
+        let Some((w, h, icon)) = file_icon(first, false).or_else(|| file_icon(first, true)) else {
+            crate::perf::note("drag: no icon for the drag image");
+            return;
+        };
+        // A second, offset copy behind the first when several files go.
+        let off = if count > 1 { (w / 6).max(4) } else { 0 };
+        let (bw, bh) = (w + off, h + off);
+        let mut bi: BitmapInfo = std::mem::zeroed();
+        bi.size = 40;
+        bi.width = bw as i32;
+        bi.height = -(bh as i32);
+        bi.planes = 1;
+        bi.bit_count = 32;
+        let mut bits: *mut u8 = std::ptr::null_mut();
+        let bmp = CreateDIBSection(0, &bi, 0, &mut bits, 0, 0);
+        if bmp == 0 || bits.is_null() {
+            return;
+        }
+        let out = std::slice::from_raw_parts_mut(bits, bw * bh * 4);
+        out.fill(0);
+        // Premultiplied BGRA; the back copy at 55% opacity, the front one over it.
+        let mut put = |dx: usize, dy: usize, opacity: f32| {
+            for y in 0..h {
+                for x in 0..w {
+                    let s = &icon[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                    let a = s[3] as f32 / 255.0 * opacity;
+                    let i = ((y + dy) * bw + x + dx) * 4;
+                    let d = &mut out[i..i + 4];
+                    let inv = 1.0 - a;
+                    d[0] = (s[2] as f32 * a + d[0] as f32 * inv) as u8;
+                    d[1] = (s[1] as f32 * a + d[1] as f32 * inv) as u8;
+                    d[2] = (s[0] as f32 * a + d[2] as f32 * inv) as u8;
+                    d[3] = ((a + d[3] as f32 / 255.0 * inv) * 255.0) as u8;
+                }
+            }
+        };
+        if off > 0 {
+            put(off, off, 0.55);
+        }
+        put(0, 0, 1.0);
+        let mut helper: *mut core::ffi::c_void = std::ptr::null_mut();
+        let ok = CoCreateInstance(&CLSID_DRAG_DROP_HELPER, std::ptr::null_mut(), 1, &IID_IDRAG_SOURCE_HELPER, &mut helper) >= 0 && !helper.is_null();
+        let mut taken = false;
+        if ok {
+            let img = DragImage { cx: bw as i32, cy: bh as i32, x: (w / 2) as i32, y: h as i32, bitmap: bmp, key: 0xFFFF_FFFF };
+            // IDragSourceHelper::InitializeFromBitmap = 3; on success it owns the bitmap.
+            taken = vcall::<unsafe extern "system" fn(isize, *const DragImage, *mut core::ffi::c_void) -> i32>(helper as isize, 3)(helper as isize, &img, data) >= 0;
+            vcall::<unsafe extern "system" fn(isize) -> u32>(helper as isize, 2)(helper as isize);
+        }
+        crate::perf::note(&format!("drag: image {}x{} {}", bw, bh, if taken { "set" } else if ok { "refused" } else { "helper unavailable" }));
+        if !taken {
+            DeleteObject(bmp);
+        }
+    }
+
     pub fn drag_files_out(paths: &[std::path::PathBuf]) -> bool {
         #[link(name = "shell32")]
         extern "system" {
@@ -844,8 +933,10 @@ mod imp {
             let ok = SHCreateDataObject(folder, children.len() as u32, children.as_ptr(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut data) >= 0
                 && !data.is_null();
             if ok {
+                set_drag_image(data, &paths[0], paths.len());
                 let mut effect = 0u32;
-                SHDoDragDrop(h, data, std::ptr::null_mut(), DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+                let hr = SHDoDragDrop(h, data, std::ptr::null_mut(), DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+                crate::perf::note(&format!("drag: ended {hr:#x}, effect {effect}"));
                 // IUnknown::Release
                 vcall::<unsafe extern "system" fn(*mut core::ffi::c_void) -> u32>(data as isize, 2)(data);
             }

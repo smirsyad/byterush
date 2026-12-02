@@ -112,6 +112,22 @@ pub struct App {
     commands: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
     /// The language the jump list was last written in.
     jump_lang: Option<Language>,
+    /// Downloads were running last frame; when the last one finished (for "all done").
+    pub(crate) was_running: bool,
+    pub(crate) last_completed_at: f64,
+    /// The logo's "all done" moment started then.
+    pub(crate) done_at: Option<f64>,
+    /// Speed record: since when the total speed has been above the best, the best this
+    /// session, and when the "New best" chip last showed (its speed).
+    pub(crate) record_since: Option<f64>,
+    pub(crate) best_speed: f64,
+    pub(crate) record_shown: Option<(f64, f64)>,
+    /// Where each visible row was drawn this frame, and the toolbar bin (removals fly there).
+    pub(crate) row_rects: HashMap<u64, egui::Rect>,
+    pub(crate) bin_rect: Option<egui::Rect>,
+    pub(crate) bin_bump_at: f64,
+    /// Removed rows flying to the bin: (from, category, start).
+    pub(crate) ghosts: Vec<(egui::Rect, crate::model::Category, f64)>,
     close_dialog: Option<CloseDialog>,
     tray: Option<Tray>,
     tray_lang: Option<Language>,
@@ -193,6 +209,7 @@ impl App {
         setup_style(&cc.egui_ctx);
         let settings = engine.settings();
         let details_tab = settings.details_tab.min(2);
+        let settings_best = settings.best_speed;
         // The window handle lets the app check "minimized" and hide/show itself for the tray.
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -288,6 +305,16 @@ impl App {
             extracted: HashMap::new(),
             commands,
             jump_lang: None,
+            was_running: false,
+            last_completed_at: f64::NEG_INFINITY,
+            done_at: None,
+            record_since: None,
+            best_speed: settings_best,
+            record_shown: None,
+            row_rects: HashMap::new(),
+            bin_rect: None,
+            bin_bump_at: f64::NEG_INFINITY,
+            ghosts: Vec::new(),
             close_dialog: None,
             tray,
             tray_lang: Some(i18n::current()),
@@ -495,6 +522,7 @@ impl App {
         for e in self.engine.drain_events() {
             match e {
                 Event::Completed { id, name, path } => {
+                    self.last_completed_at = now;
                     self.finished_at.insert(id, now);
                     if self.settings.celebrate && self.engine.total_size(id).unwrap_or(0) > (1 << 30) {
                         self.celebrate_ids.insert(id);
@@ -917,6 +945,14 @@ impl App {
                 Action::Pause(ids) => ids.into_iter().for_each(|id| self.engine.pause(id)),
                 Action::Restart(ids) => ids.into_iter().for_each(|id| self.engine.restart(id)),
                 Action::Remove(ids) => {
+                    // The first few visible rows fly into the toolbar's bin.
+                    if anim::enabled() && self.bin_rect.is_some() {
+                        for (k, id) in ids.iter().filter(|id| self.row_rects.contains_key(id)).take(6).enumerate() {
+                            if let (Some(r), Some(row)) = (self.row_rects.get(id), find(*id)) {
+                                self.ghosts.push((*r, row.category, now + k as f64 * 0.05));
+                            }
+                        }
+                    }
                     for id in ids {
                         self.removing.entry(id).or_insert((now, false));
                         self.selected.remove(&id);
@@ -1236,6 +1272,9 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         }
+        if let Some(p) = ctx.input(|i| i.pointer.any_click().then(|| i.pointer.interact_pos()).flatten()) {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("last_click"), (p, now)));
+        }
         let (kb, mouse) = ctx.input(|i| {
             let keys = [Key::Tab, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End, Key::PageUp, Key::PageDown];
             (keys.iter().any(|k| i.key_pressed(*k)), i.pointer.any_pressed())
@@ -1296,6 +1335,11 @@ impl eframe::App for App {
         let compact = self.settings.compact_titlebar;
 
         self.process_events(ctx, now);
+        // Rows whose removal animation has ended leave the engine before the list is read, so the
+        // list and the removal agree within this frame. (Done after reading it, the removed row
+        // got its height back for one frame and the rows below jumped: a flicker as the "Removed"
+        // notification appeared.)
+        self.finish_removals(now);
         // The row cache is moved out for the frame so panels can borrow it alongside `self`.
         let mut cache = std::mem::take(&mut self.cache);
         crate::perf::time("ui.snapshot", || cache.refresh(&self.engine, &self.queues));
@@ -1331,7 +1375,6 @@ impl eframe::App for App {
             crate::perf::time("ui.track_seen", || self.track_seen(&cache, now));
         }
         crate::perf::time("ui.view", || cache.update_view(self.filter, &self.search, self.sort, self.settings.collapsed_groups, now));
-        self.finish_removals(now);
         self.shortcuts(ctx, &cache);
 
         egui::TopBottomPanel::top("topbar")
@@ -1372,6 +1415,7 @@ impl eframe::App for App {
         self.drop_overlay(ctx, &pal, now);
         self.ripple_overlay(ctx, &pal, now);
         self.confetti_overlay(ctx);
+        self.ghost_overlay(ctx, &pal, now);
         self.toasts.show(ctx, &pal, now);
         for action in self.toasts.take_triggered() {
             match action {
@@ -1509,6 +1553,48 @@ pub(crate) struct Confetto {
 }
 
 impl App {
+    /// Removed rows flying into the toolbar's bin: a small card with the file's icon follows
+    /// an arc, shrinking, and the bin's lid bumps as it lands.
+    fn ghost_overlay(&mut self, ctx: &Context, pal: &Palette, now: f64) {
+        let Some(bin) = self.bin_rect else {
+            self.ghosts.clear();
+            return;
+        };
+        if self.ghosts.is_empty() {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ghosts")));
+        let mut landed = false;
+        self.ghosts.retain(|(from, cat, start)| {
+            if now < *start {
+                return true;
+            }
+            let t = anim::progress(now, *start, 0.55);
+            if t >= 1.0 {
+                landed = true;
+                return false;
+            }
+            let e = anim::ease_in_out(t);
+            let a = egui::pos2(from.left() + 42.0, from.center().y);
+            let b = bin.center();
+            // A quadratic arc that rises before it drops into the bin.
+            let c = egui::pos2((a.x + b.x) / 2.0, a.y.min(b.y) - 80.0);
+            let p = a.lerp(c, e).lerp(c.lerp(b, e), e);
+            let scale = 1.0 - 0.65 * e;
+            let card = egui::Rect::from_center_size(p, egui::vec2(46.0, 34.0) * scale);
+            let alpha = if t > 0.8 { (1.0 - t) / 0.2 } else { 1.0 };
+            painter.rect_filled(card.translate(egui::vec2(0.0, 3.0)), 9.0 * scale, anim::fade(pal.shadow, 0.35 * alpha));
+            painter.rect_filled(card, 9.0 * scale, anim::fade(pal.surface2, alpha));
+            painter.rect_stroke(card, 9.0 * scale, egui::Stroke::new(1.0f32, anim::fade(pal.border, alpha)), egui::StrokeKind::Inside);
+            super::widgets::icon_disc(&painter, p, 11.0 * scale, cat.icon(), super::theme::category_color(*cat), alpha);
+            true
+        });
+        if landed {
+            self.bin_bump_at = now;
+        }
+        ctx.request_repaint();
+    }
+
     /// A burst of confetti from `at` (big download or queue finished, when enabled).
     pub(crate) fn burst(&mut self, at: egui::Pos2, now: f64) {
         if !anim::enabled() {

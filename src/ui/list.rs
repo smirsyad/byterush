@@ -91,6 +91,26 @@ fn columns(ctx: &egui::Context, width: f32, prefs: &[ColumnPref]) -> Vec<Col> {
     cols
 }
 
+/// A checksum mark stamping in: its scale (overshooting, then settling) and, for a mismatch,
+/// a sideways shake. `t` from `widgets::appear_t`.
+fn stamp(t: f32, ok: bool) -> (f32, f32) {
+    if t >= 1.0 {
+        return (1.0, 0.0);
+    }
+    if ok {
+        (anim::ease_out_back(t).max(0.05), 0.0)
+    } else {
+        (1.0, (t * std::f32::consts::PI * 6.0).sin() * (1.0 - t) * 4.0)
+    }
+}
+
+/// The glint around a mark that just stamped in: a ring that grows and fades.
+fn stamp_ring(p: &egui::Painter, at: Pos2, t: f32, ok: bool, col: egui::Color32) {
+    if ok && t < 1.0 {
+        p.circle_stroke(at, 5.0 + 11.0 * t, Stroke::new(1.5f32 * (1.0 - t), fade(col, 0.7 * (1.0 - t))));
+    }
+}
+
 impl App {
     pub(crate) fn list(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
         let ctx = ui.ctx().clone();
@@ -99,6 +119,7 @@ impl App {
         let cols = columns(&ctx, ui.available_width(), &prefs);
         let row_h = if self.settings.compact_rows { ROW_H_COMPACT } else { ROW_H };
         self.file_icons.poll(&ctx);
+        self.row_rects.clear();
         self.header(ui, pal, &cols, &prefs);
 
         let n = cache.visible.len();
@@ -473,6 +494,7 @@ impl App {
     fn row(&mut self, ui: &mut Ui, pal: &Palette, row: &RowData, rect: Rect, cols: &[Col], now: f64, visible_ids: &[u64]) {
         let ctx = ui.ctx().clone();
         let id = Id::new(("row", row.id));
+        self.row_rects.insert(row.id, rect);
         // Finished rows can be dragged out of the window as files.
         let finished = row.rec.status == Status::Completed;
         let resp = ui.interact(rect, id, if finished { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
@@ -550,9 +572,13 @@ impl App {
                     if compact {
                         // One line: the name (a failure shows in the status column).
                         let nr = widgets::paint_text_marked(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &row.rec.file_name, 13.5, text, c.w - 66.0, &self.search, fade(pal.accent, alpha));
+                        let st = widgets::appear_t(&ctx, Id::new(("ck_stamp", row.id)), row.rec.checksum_ok, now);
                         if let (Status::Completed, Some(ok)) = (&row.rec.status, row.rec.checksum_ok) {
                             let col = fade(if ok { pal.success } else { pal.danger }, alpha);
-                            widgets::paint_mark(&painter, pos2(nr.right() + 10.0, cy + 0.5), 9.0, ok, col);
+                            let (scale, dx) = stamp(st, ok);
+                            let at = pos2(nr.right() + 10.0 + dx, cy + 0.5);
+                            stamp_ring(&painter, at, st, ok, col);
+                            widgets::paint_mark(&painter, at, 9.0 * scale, ok, col);
                         }
                         continue;
                     }
@@ -570,7 +596,9 @@ impl App {
                         Status::Completed if row.rec.checksum_ok == Some(false) => (tr("list.ck_bad").to_string(), fade(pal.danger, alpha)),
                         _ => (row.host.clone(), faint),
                     };
-                    let sr = paint_text(&painter, pos2(tx, cy + 10.0), Align2::LEFT_CENTER, &sub, 11.5, sub_col, c.w - 52.0);
+                    let st = widgets::appear_t(&ctx, Id::new(("ck_stamp", row.id)), row.rec.checksum_ok, now);
+                    let shake = if row.rec.status == Status::Completed && row.rec.checksum_ok == Some(false) { stamp(st, false).1 } else { 0.0 };
+                    let sr = paint_text(&painter, pos2(tx + shake, cy + 10.0), Align2::LEFT_CENTER, &sub, 11.5, sub_col, c.w - 52.0);
                     // A verified download says so after its host.
                     if row.rec.status == Status::Completed && row.rec.checksum_ok == Some(true) {
                         if let Some(h) = &row.rec.checksum {
@@ -579,7 +607,9 @@ impl App {
                             let mx = dot.right() + 11.0;
                             let room = c.w - 52.0 - (mx + 8.0 - tx);
                             if room > 30.0 {
-                                widgets::paint_mark(&painter, pos2(mx, cy + 10.5), 8.5, true, green);
+                                let (scale, _) = stamp(st, true);
+                                stamp_ring(&painter, pos2(mx, cy + 10.5), st, true, green);
+                                widgets::paint_mark(&painter, pos2(mx, cy + 10.5), 8.5 * scale, true, green);
                                 let label = trf("list.ck_ok", &[("algo", &crate::checksum::algo_name(h))]);
                                 paint_text(&painter, pos2(mx + 8.0, cy + 10.0), Align2::LEFT_CENTER, &label, 11.5, green, room);
                             }
@@ -651,17 +681,19 @@ impl App {
 
         // Quick actions on hover: pause/resume (or open), show in folder, remove from list.
         if act > 0.01 {
-            let mut buttons: Vec<(Icon, &str, Action)> = Vec::new();
+            let mut buttons: Vec<(Icon, &str, Action, f32)> = Vec::new();
+            // Pause and resume share one button whose icon morphs between ▶ and ❚❚.
+            let pp = anim::bool_anim(&ctx, id.with("pp"), row.running, 11.0);
             if row.rec.status == Status::Completed {
-                buttons.push((Icon::OpenFile, tr("menu.open"), Action::OpenFile(row.id)));
+                buttons.push((Icon::OpenFile, tr("menu.open"), Action::OpenFile(row.id), 0.0));
             } else if row.running {
-                buttons.push((Icon::Pause, tr("menu.pause"), Action::Pause(vec![row.id])));
+                buttons.push((Icon::PlayPause, tr("menu.pause"), Action::Pause(vec![row.id]), pp));
             } else {
                 let tip = tr(if row.is_failed() { "menu.retry" } else { "menu.resume" });
-                buttons.push((Icon::Play, tip, Action::Start(vec![row.id])));
+                buttons.push((Icon::PlayPause, tip, Action::Start(vec![row.id]), pp));
             }
-            buttons.push((Icon::Folder, tr("menu.folder"), Action::OpenFolder(row.id)));
-            buttons.push((Icon::Remove, tr("menu.remove"), Action::Remove(vec![row.id])));
+            buttons.push((Icon::Folder, tr("menu.folder"), Action::OpenFolder(row.id), 0.0));
+            buttons.push((Icon::Remove, tr("menu.remove"), Action::Remove(vec![row.id]), 0.0));
             let (size, gap) = (if compact { 26.0 } else { 30.0 }, 2.0);
             let inner = buttons.len() as f32 * size + (buttons.len() - 1) as f32 * gap;
             let right = r.right() - 10.0;
@@ -686,7 +718,7 @@ impl App {
             painter.rect_filled(pill.translate(vec2(0.0, 2.0)), 11.0, fade(pal.shadow, 0.3 * a));
             painter.rect_filled(pill, 11.0, fade(pal.surface2, a));
             painter.rect_stroke(pill, 11.0, Stroke::new(1.0f32, fade(pal.border, a)), StrokeKind::Inside);
-            for (k, (icon, tip, action)) in buttons.into_iter().enumerate() {
+            for (k, (icon, tip, action, on)) in buttons.into_iter().enumerate() {
                 let br = Rect::from_min_size(pos2(pill.left() + 5.0 + k as f32 * (size + gap), cy - size / 2.0), vec2(size, size));
                 let bid = id.with(("quick", k));
                 let b = ui.interact(br, bid, Sense::CLICK);
@@ -695,7 +727,7 @@ impl App {
                 if bh > 0.01 {
                     painter.rect_filled(br, 8.0, fade(pal.accent_soft, bh * a));
                 }
-                widgets::paint_icon_anim(&painter, br.center(), 15.0, icon, fade(lerp_color(pal.text_dim, pal.text, bh), a), bh, 0.0);
+                widgets::paint_icon_anim(&painter, br.center(), 15.0, icon, fade(lerp_color(pal.text_dim, pal.text, bh), a), bh, on);
                 if act > 0.5 {
                     let b = b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
                     if b.clicked() {

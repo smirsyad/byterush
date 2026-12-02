@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.6 (2026-12-02)
+
+**Eye candy** (each plays once, or only while downloading; Reduce motion turns them off)
+- **Play/pause morph**: a download's quick pause/resume button folds its ▶ into ❚❚ and back instead of swapping icons.
+- **Dialogs grow from where you clicked**: New download grows out of the Add button, Settings out of the gear, and so on, and shrinks back into it. Opened from the keyboard, they still open from the centre.
+- **Checksum stamp**: when a check finishes, the ✔ stamps onto the row with a small overshoot and a ring that spreads and fades; a mismatch line shakes once.
+- **All done**: when the last running download finishes, the logo hops once and a green ring spreads from it.
+- **New best**: when your total speed beats its best (held for 2 seconds, above 1 MB/s), "New best: 48 MB/s" glints next to the speed in the status bar. The best is remembered.
+- **Progress ring**: while downloads run, a thin ring around the sidebar's Downloading icon fills with their overall progress.
+- **Into the bin**: removed downloads fly in an arc into the toolbar's bin, whose lid bumps as they land.
+- **Drag-out picture**: dragging a finished download out to Explorer or the desktop shows its Windows icon under the pointer (two stacked for several files).
+
+- Removing a download no longer makes the rows below it jump for a moment as the "Removed" notification appears.
+
 ## 0.2.5 (2026-12-02)
 
 - **FTP downloads**: `ftp://` links work like web links: size and resume are checked first, and the file comes over several connections when the server allows it (fewer if it limits connections). Logins in the link (`ftp://user:password@host/…`) are used; otherwise it logs in anonymously.

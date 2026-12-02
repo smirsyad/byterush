@@ -35,9 +35,15 @@ pub fn modal(
     add: impl FnOnce(&mut Ui),
 ) -> ModalOut {
     let t = anim::bool_anim(ctx, id.with("t"), open, 13.0);
+    let origin_id = id.with("origin");
     if !open && t <= 0.003 {
+        ctx.data_mut(|d| d.remove::<Option<egui::Pos2>>(origin_id));
         return ModalOut { visible: false, backdrop_clicked: false };
     }
+    // Opened by a click (the Add button, the gear…): it grows out of that spot and shrinks back
+    // into it. Opened from the keyboard: from the centre, as before.
+    let clicked_at = d_last_click(ctx).filter(|(_, at)| ctx.input(|i| i.time) - at < 0.6).map(|(p, _)| p);
+    let origin: Option<egui::Pos2> = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(origin_id, || clicked_at));
     let screen = ctx.screen_rect();
     let mut clicked = false;
     egui::Area::new(id.with("backdrop"))
@@ -53,7 +59,7 @@ pub fn modal(
     let ease = anim::ease_out_cubic(t);
     let area = egui::Area::new(id)
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, (1.0 - ease) * 28.0))
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, if origin.is_some() { 0.0 } else { (1.0 - ease) * 28.0 }))
         .show(ctx, |ui| {
             ui.multiply_opacity(t);
             Frame::default()
@@ -73,12 +79,20 @@ pub fn modal(
                 });
         });
     let rect = area.response.rect;
-    let s = 0.93 + 0.07 * ease;
+    let (s, shift) = match origin {
+        Some(o) if anim::enabled() => (0.55 + 0.45 * ease, (o - rect.center()) * (1.0 - ease)),
+        _ => (0.93 + 0.07 * ease, egui::Vec2::ZERO),
+    };
     ctx.set_transform_layer(
         area.response.layer_id,
-        TSTransform::new(rect.center().to_vec2() * (1.0 - s), s),
+        TSTransform::new(rect.center().to_vec2() * (1.0 - s) + shift, s),
     );
     ModalOut { visible: true, backdrop_clicked: clicked && open }
+}
+
+/// Where and when the pointer last clicked (recorded by the app every frame).
+fn d_last_click(ctx: &Context) -> Option<(egui::Pos2, f64)> {
+    ctx.data(|d| d.get_temp::<(egui::Pos2, f64)>(Id::new("last_click")))
 }
 
 /// A field's heading; returns it so the field can point to it as its label.
