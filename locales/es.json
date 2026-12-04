@@ -8,8 +8,8 @@
   "tb.delete_tip": "Quitar de la lista (Supr)",
   "tb.start_queue_tip": "Iniciar la cola «{name}»",
   "tb.stop_queue_tip": "Detener la cola «{name}»",
-  "tb.queues_tip": "Colas y programador",
-  "tb.details_tip": "Mostrar u ocultar el panel de detalles",
+  "tb.queues_tip": "Colas y programador (Ctrl+Q)",
+  "tb.details_tip": "Mostrar u ocultar el panel de detalles (Ctrl+D)",
   "tb.settings_tip": "Ajustes (Ctrl+,)",
   "search.hint": "Buscar descargas",
   "win.minimize": "Minimizar",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}, horas",
   "a11y.minutes": "{what}, minutos",
 
-  "sb.new_best": "Nuevo récord: {speed}"
+  "sb.new_best": "Nuevo récord: {speed}",
+
+  "search.count": "{n} de {total}",
+  "keys.details": "Mostrar u ocultar el panel de detalles",
+  "keys.queues": "Colas y programador",
+  "nav.add_queue": "Nueva cola",
+  "q.sub_running": "En curso · {n} de {max}",
+  "q.sub_starts": "Empieza a las {time}",
+  "q.sub_limit": "Límite {speed}",
+  "drag.n": "{n} descargas"
 }

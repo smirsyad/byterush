@@ -96,6 +96,7 @@ impl App {
             let wm = widgets::paint_wordmark_tinted(&text_p, pos2(text_x, brand.center().y - 19.0), 16.5, pal.text, tint);
             if wide > 0.01 {
                 self.brand_status(&ctx, &text_p, pos2(text_x, brand.center().y + 9.0), brand.right() - 12.0 - text_x, pal, cache, now);
+                self.brand_text_right = wm.right();
             }
             // Easter egg: clicking the logo or wordmark starts a "Cycle Rush". Click-only, so
             // dragging the window by this area still works.
@@ -134,17 +135,20 @@ impl App {
                 } else {
                     ui.add_space(8.0);
                 }
+                // Dialogs at the far end; the panel toggle, which changes the layout, beside
+                // the search box with a small gap between the two kinds.
                 if icon_button(ui, pal, Id::new("tb_settings"), Icon::Gear, tr("tb.settings_tip"), true, false).clicked() {
                     self.actions.push(Action::OpenSettings);
-                }
-                if icon_button(ui, pal, Id::new("tb_details"), Icon::Panel, tr("tb.details_tip"), true, self.details_open).clicked() {
-                    self.actions.push(Action::ToggleDetails);
                 }
                 if icon_button(ui, pal, Id::new("tb_queues"), Icon::Calendar, tr("tb.queues_tip"), true, false).clicked() {
                     self.actions.push(Action::OpenQueues);
                 }
                 ui.add_space(8.0);
-                self.search_box(ui, pal);
+                if icon_button(ui, pal, Id::new("tb_details"), Icon::Panel, tr("tb.details_tip"), true, self.details_open).clicked() {
+                    self.actions.push(Action::ToggleDetails);
+                }
+                ui.add_space(6.0);
+                self.search_box(ui, pal, cache);
             });
         });
     }
@@ -152,8 +156,14 @@ impl App {
     fn actions_left(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
         let sel: Vec<&RowData> = self.selected.iter().filter_map(|id| cache.row(*id)).collect();
         let ids: Vec<u64> = sel.iter().map(|r| r.id).collect();
-        let can_resume = sel.iter().any(|r| !r.running && r.rec.status != Status::Completed);
-        let can_pause = sel.iter().any(|r| r.running);
+        // Nothing selected: ▶ and ❚❚ act on everything (Resume all / Pause all).
+        let none = ids.is_empty();
+        let (can_resume, can_pause) = if none {
+            (cache.counts.unfinished > cache.counts.active, cache.counts.active > 0)
+        } else {
+            (sel.iter().any(|r| !r.running && r.rec.status != Status::Completed), sel.iter().any(|r| r.running))
+        };
+        let (resume_tip, pause_tip) = if none { (tr("tray.resume_all"), tr("tray.pause_all")) } else { (tr("tb.resume_tip"), tr("tb.pause_tip")) };
 
         if add_button(ui, pal).clicked() {
             self.actions.push(Action::OpenAdd);
@@ -163,11 +173,19 @@ impl App {
         // Selection actions share one subtle pill.
         let slot = ui.painter().add(egui::Shape::Noop);
         let start = ui.cursor().left();
-        if icon_button(ui, pal, Id::new("tb_resume"), Icon::Play, tr("tb.resume_tip"), can_resume, false).clicked() {
-            self.actions.push(Action::Start(ids.clone()));
+        if icon_button(ui, pal, Id::new("tb_resume"), Icon::Play, resume_tip, can_resume, false).clicked() {
+            if none {
+                self.engine.resume_all();
+            } else {
+                self.actions.push(Action::Start(ids.clone()));
+            }
         }
-        if icon_button(ui, pal, Id::new("tb_pause"), Icon::Pause, tr("tb.pause_tip"), can_pause, false).clicked() {
-            self.actions.push(Action::Pause(ids.clone()));
+        if icon_button(ui, pal, Id::new("tb_pause"), Icon::Pause, pause_tip, can_pause, false).clicked() {
+            if none {
+                self.engine.pause_all();
+            } else {
+                self.actions.push(Action::Pause(ids.clone()));
+            }
         }
         // The bin's lid bumps as removed rows land in it.
         let now = ui.ctx().input(|i| i.time);
@@ -184,7 +202,7 @@ impl App {
             self.actions.push(Action::Remove(ids.clone()));
         }
         let end = ui.cursor().left() - 4.0;
-        let group = Rect::from_min_max(pos2(start - 3.0, ui.max_rect().center().y - 20.0), pos2(end + 3.0, ui.max_rect().center().y + 20.0));
+        let group = Rect::from_min_max(pos2(start - 3.0, ui.max_rect().center().y - 17.0), pos2(end + 3.0, ui.max_rect().center().y + 17.0));
         ui.painter().set(slot, egui::Shape::rect_filled(group, 12.0, pal.surface2));
 
         ui.add_space(6.0);
@@ -194,7 +212,9 @@ impl App {
             } else {
                 (Icon::QueuePlay, trf("tb.start_queue_tip", &[("name", &q.display_name())]))
             };
-            let resp = icon_button(ui, pal, Id::new("tb_queue"), icon, &tip, true, q.active);
+            // Named, while there's room for it beside the search box and buttons.
+            let label = (ui.available_width() > 640.0).then(|| q.display_name().to_string());
+            let resp = queue_chip(ui, pal, Id::new("tb_queue"), icon, label.as_deref(), &tip, q.active);
             if q.active && cache.any_running && anim::enabled() {
                 // A ring pulses while the queue runs.
                 let t = ((ui.ctx().input(|i| i.time) * 0.8) % 1.0) as f32;
@@ -218,7 +238,7 @@ impl App {
         }
     }
 
-    fn search_box(&mut self, ui: &mut Ui, pal: &Palette) {
+    fn search_box(&mut self, ui: &mut Ui, pal: &Palette, cache: &RowCache) {
         let ctx = ui.ctx().clone();
         let id = Id::new("search_box");
         let focused = ctx.memory(|m| m.has_focus(id));
@@ -240,7 +260,19 @@ impl App {
         // placeholder share the icon's centre in every language and font.
         let font = FontId::proportional(14.0);
         let row_h = ui.fonts(|f| f.row_height(&font));
-        let (left, right) = (rect.left() + 32.0, rect.right() - 30.0);
+        // While searching: how many of this view's downloads match, before the clear button.
+        let total = match self.filter {
+            Filter::All => cache.counts.all,
+            Filter::Active => cache.counts.active,
+            Filter::Completed => cache.counts.done,
+            Filter::Unfinished => cache.counts.unfinished,
+            Filter::Category(c) => cache.counts.categories.get(&c).copied().unwrap_or(0),
+            Filter::Queue(q) => cache.counts.queues.get(&q).copied().unwrap_or(0),
+        };
+        let count = (!self.search.trim().is_empty())
+            .then(|| painter.layout_no_wrap(trf("search.count", &[("n", &cache.visible.len()), ("total", &total)]), FontId::proportional(11.5), pal.text_faint));
+        let count_w = count.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+        let (left, right) = (rect.left() + 32.0, rect.right() - 30.0 - count_w);
         let edit_rect = Rect::from_min_max(
             pos2(left, rect.center().y - row_h / 2.0),
             pos2(right, rect.center().y + row_h / 2.0),
@@ -258,6 +290,18 @@ impl App {
                 .hint_text(tr("search.hint"))
                 .desired_width(edit_rect.width()),
         ), tr("search.hint"));
+        if let Some(g) = count {
+            let at = pos2(rect.right() - 30.0 - g.size().x, rect.center().y - g.size().y / 2.0);
+            ui.painter().galley(at, g, pal.text_faint);
+        }
+        // Empty and not in use: a faint keycap says Ctrl+F gets you here.
+        let cap = anim::bool_anim(&ctx, id.with("cap"), self.search.is_empty() && !focused, 12.0);
+        if cap > 0.01 && rect.width() > 200.0 {
+            let g = ui.painter().layout_no_wrap("Ctrl+F".into(), FontId::proportional(10.5), pal.text_faint);
+            let kr = Rect::from_center_size(pos2(rect.right() - 12.0 - g.size().x / 2.0 - 5.0, rect.center().y), g.size() + vec2(10.0, 4.0));
+            ui.painter().rect_stroke(kr, 4.0, Stroke::new(1.0f32, fade(pal.border, cap)), StrokeKind::Inside);
+            ui.painter().galley(kr.center() - g.size() / 2.0, g, fade(pal.text_faint, cap));
+        }
         let has = anim::bool_anim(&ctx, id.with("clear"), !self.search.is_empty(), 16.0);
         if has > 0.01 {
             let c = pos2(rect.right() - 17.0, rect.center().y);
@@ -296,7 +340,13 @@ impl App {
         }
         // Headroom so the peak stays in the lower half, clear of the wordmark.
         let scale = anim::smooth_live(ctx, Id::new("brand_spark_max"), peak.max(1.0) * 1.8, 3.0);
-        let area = Rect::from_min_max(pos2(brand.left(), brand.top() + 6.0), pos2(brand.right() - 1.0, brand.bottom() - 1.0));
+        // Right of the wordmark and above the status line: room nothing else uses, so the line
+        // never runs under text.
+        let left = (self.brand_text_right + 12.0).max(brand.left());
+        let area = Rect::from_min_max(pos2(left, brand.top() + 9.0), pos2(brand.right() - 8.0, brand.center().y + 1.0));
+        if area.width() < 30.0 || area.height() < 10.0 {
+            return;
+        }
         // Scroll smoothly between samples instead of stepping every half second.
         let frac = if anim::enabled() { ((now - self.speed_hist_at) / STEP).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let n = self.speed_hist.len();
@@ -310,7 +360,7 @@ impl App {
             .collect();
         // Fades in from the left, so the line seems to trail out of the logo.
         let weight = |x: f32| {
-            let t = ((x - area.left()) / (area.width() * 0.75)).clamp(0.0, 1.0);
+            let t = ((x - area.left()) / (area.width() * 0.35)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t) * vis
         };
         let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
@@ -340,21 +390,22 @@ impl App {
     /// Under the wordmark: live status while downloading; when idle, today's and this month's
     /// downloaded amount, one at a time, cross-fading every few seconds.
     #[allow(clippy::too_many_arguments)]
-    fn brand_status(&mut self, ctx: &egui::Context, p: &egui::Painter, at: egui::Pos2, max_w: f32, pal: &Palette, cache: &RowCache, now: f64) {
+    /// Returns where its text ends (x).
+    fn brand_status(&mut self, ctx: &egui::Context, p: &egui::Painter, at: egui::Pos2, max_w: f32, pal: &Palette, cache: &RowCache, now: f64) -> f32 {
+        let mut right = at.x;
         let active = cache.counts.active;
         let live = anim::bool_anim(ctx, Id::new("brand_live"), active > 0, 6.0);
         let col = pal.text_dim;
         if live > 0.01 {
             let speed = anim::smooth_live(ctx, Id::new("total_speed"), cache.total_speed as f32, 4.0);
             let text = trf("tray.tip_active", &[("n", &active), ("speed", &util::format_speed(speed as f64))]);
-            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, live), max_w);
+            right = right.max(widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, live), max_w).right());
         }
         if live < 0.99 {
             let (today, month) = self.engine.usage();
             let idle = 1.0 - live;
             if month == 0 {
-                widgets::paint_text(p, at, Align2::LEFT_CENTER, tr("brand.ready"), 12.0, fade(col, idle), max_w);
-                return;
+                return right.max(widgets::paint_text(p, at, Align2::LEFT_CENTER, tr("brand.ready"), 12.0, fade(col, idle), max_w).right());
             }
             // Alternates only while ByteRush is in front: nobody reads it otherwise, and each
             // cross-fade costs frames. The fade runs at 30 fps, plenty for text opacity.
@@ -368,7 +419,7 @@ impl App {
             } else {
                 trf("brand.month", &[("size", &util::format_size(month))])
             };
-            widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, idle * a), max_w);
+            right = right.max(widgets::paint_text(p, at, Align2::LEFT_CENTER, &text, 12.0, fade(col, idle * a), max_w).right());
             if front {
                 if a < 1.0 {
                     anim::request_after(ctx, 1.0 / 30.0);
@@ -377,6 +428,7 @@ impl App {
                 }
             }
         }
+        right
     }
 
     /// Starts a Cycle Rush, or extends a running one (up to 8 s from now).
@@ -891,6 +943,35 @@ impl App {
 }
 
 /// The primary "Add" pill: plus icon and label, with hover glow and press feedback.
+/// The queue button: its icon and, with room, the queue's name ("▶ Main queue").
+fn queue_chip(ui: &mut Ui, pal: &Palette, id: Id, icon: Icon, label: Option<&str>, tip: &str, on: bool) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let text_w = label.map_or(0.0, |l| ui.painter().layout_no_wrap(l.to_owned(), font.clone(), pal.text).size().x.min(150.0));
+    let w = anim::smooth(ui.ctx(), id.with("w"), if label.is_some() { 34.0 + text_w + 10.0 } else { 34.0 }, 14.0);
+    let (_, rect) = ui.allocate_space(vec2(w, 34.0));
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    let ctx = ui.ctx();
+    let hover = anim::bool_anim(ctx, id.with("h"), resp.hovered(), 18.0);
+    let onf = anim::bool_anim(ctx, id.with("on"), on, 12.0);
+    let painter = ui.painter();
+    let bg = lerp_color(fade(pal.row_hover, hover * 1.6), pal.accent_soft, onf);
+    painter.rect_filled(rect, 10.0, bg);
+    if resp.has_focus() {
+        widgets::focus_ring(painter, rect, 10.0, pal);
+    }
+    let col = lerp_color(lerp_color(pal.text_dim, pal.text, hover), pal.accent, onf);
+    widgets::paint_icon_anim(painter, pos2(rect.left() + 17.0, rect.center().y), 16.0, icon, col, hover, onf);
+    if let Some(l) = label {
+        let room = rect.width() - 34.0 - 8.0;
+        if room > 8.0 {
+            let clip = painter.with_clip_rect(rect.shrink(2.0));
+            widgets::paint_text(&clip, pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, l, 13.0, col, room);
+        }
+    }
+    resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 fn add_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     let label = tr("tb.add");
     let font = FontId::proportional(14.0);

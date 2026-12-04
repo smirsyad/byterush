@@ -128,6 +128,14 @@ pub struct App {
     pub(crate) bin_bump_at: f64,
     /// Removed rows flying to the bin: (from, category, start).
     pub(crate) ghosts: Vec<(egui::Rect, crate::model::Category, f64)>,
+    /// Where the brand's wordmark ends (last frame); the speed graph sits right of it.
+    pub(crate) brand_text_right: f32,
+    /// Rows being dragged inside the window (to drop on a queue): the ids, and the row grabbed.
+    pub(crate) row_drag: Option<(Vec<u64>, u64)>,
+    /// The sidebar queue under a dragged row, if any (set by the sidebar each frame).
+    pub(crate) drop_queue: Option<u64>,
+    /// The sidebar items' height last frame (the usage card shows only when they fit).
+    pub(crate) nav_content_h: f32,
     close_dialog: Option<CloseDialog>,
     tray: Option<Tray>,
     tray_lang: Option<Language>,
@@ -315,6 +323,10 @@ impl App {
             bin_rect: None,
             bin_bump_at: f64::NEG_INFINITY,
             ghosts: Vec::new(),
+            brand_text_right: 0.0,
+            row_drag: None,
+            drop_queue: None,
+            nav_content_h: f32::INFINITY,
             close_dialog: None,
             tray,
             tray_lang: Some(i18n::current()),
@@ -722,6 +734,13 @@ impl App {
         }
         let typing = ctx.wants_keyboard_input();
         // F1, Ctrl+/ or "?" (when not typing): the shortcuts list. Ctrl+, settings. Ctrl+F search.
+        let (details, queues) = ctx.input(|i| (i.modifiers.command && i.key_pressed(Key::D), i.modifiers.command && i.key_pressed(Key::Q)));
+        if details {
+            self.actions.push(Action::ToggleDetails);
+        }
+        if queues {
+            self.actions.push(Action::OpenQueues);
+        }
         let (help, settings, find, copy) = ctx.input(|i| {
             let question = i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
             (

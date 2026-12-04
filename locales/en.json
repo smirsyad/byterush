@@ -8,8 +8,8 @@
   "tb.delete_tip": "Remove from list (Del)",
   "tb.start_queue_tip": "Start queue “{name}”",
   "tb.stop_queue_tip": "Stop queue “{name}”",
-  "tb.queues_tip": "Queues and scheduler",
-  "tb.details_tip": "Show or hide the details panel",
+  "tb.queues_tip": "Queues and scheduler (Ctrl+Q)",
+  "tb.details_tip": "Show or hide the details panel (Ctrl+D)",
   "tb.settings_tip": "Settings (Ctrl+,)",
   "search.hint": "Search downloads",
   "win.minimize": "Minimize",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}, hours",
   "a11y.minutes": "{what}, minutes",
 
-  "sb.new_best": "New best: {speed}"
+  "sb.new_best": "New best: {speed}",
+
+  "search.count": "{n} of {total}",
+  "keys.details": "Show or hide the details panel",
+  "keys.queues": "Queues and scheduler",
+  "nav.add_queue": "New queue",
+  "q.sub_running": "Running · {n} of {max}",
+  "q.sub_starts": "Starts {time}",
+  "q.sub_limit": "Limit {speed}",
+  "drag.n": "{n} downloads"
 }

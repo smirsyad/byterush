@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.7 (2026-12-04)
+
+**Top bar**
+- The speed graph beside the logo now sits right of the wordmark, above the status line, so it never runs under the text.
+- The toolbar's controls share one height, so the resume/pause/remove group lines up with Add and the other buttons.
+- With nothing selected, ▶ and ❚❚ act on everything (**Resume all**, **Pause all**) instead of sitting greyed out.
+- The queue button shows its queue's name ("Main queue"), folding to the icon when the window is narrow.
+- The search box shows a faint **Ctrl+F** when empty, and how many downloads match ("3 of 120") while you type.
+- New shortcuts: **Ctrl+D** shows or hides the details panel, **Ctrl+Q** opens Queues. Both are in their tooltips and the F1 list.
+- The buttons on the right are in a clearer order: the details-panel toggle beside the search box, then Queues and Settings at the end.
+
+**Sidebar**
+- Library, category and queue icons are drawn to match the toolbar's: one size and line weight, each in its colour, with a small hover motion.
+- A count of zero fades away (the selected item keeps its count).
+- A **+** next to QUEUES makes a new queue and opens it in Queues.
+- Queues say what they're doing under their name: "Running · 2 of 3", "Starts 02:00" or "Limit 512 KB/s".
+- Drag downloads onto a queue in the sidebar to move them there; it lights up while you hover it. Finished downloads still drag out to Explorer, once the pointer leaves the window.
+- Arrow keys move between sidebar items and Enter or Space opens one.
+- When there's room, a small card at the bottom shows today's and this month's downloads over a week of bars, and opens the usage page.
+
 ## 0.2.6 (2026-12-02)
 
 **Eye candy** (each plays once, or only while downloading; Reduce motion turns them off)

@@ -1955,7 +1955,7 @@ impl ShortcutsDialog {
     }
 
     pub fn show(&mut self, ctx: &Context, pal: &Palette) {
-        const ROWS: [(&str, &str); 16] = [
+        const ROWS: [(&str, &str); 18] = [
             ("Ctrl+N", "keys.add"),
             ("Ctrl+V", "keys.paste"),
             ("Ctrl+F", "keys.search"),
@@ -1969,6 +1969,8 @@ impl ShortcutsDialog {
             ("Shift+Del", "keys.delete"),
             ("Ctrl+Enter", "keys.start"),
             ("Ctrl+,", "keys.settings"),
+            ("Ctrl+D", "keys.details"),
+            ("Ctrl+Q", "keys.queues"),
             ("Ctrl +   Ctrl −   Ctrl 0", "keys.zoom"),
             ("Esc", "keys.esc"),
             ("F1   ?", "keys.help"),

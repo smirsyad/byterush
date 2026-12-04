@@ -8,8 +8,8 @@
   "tb.delete_tip": "一覧から削除 (Del)",
   "tb.start_queue_tip": "キュー「{name}」を開始",
   "tb.stop_queue_tip": "キュー「{name}」を停止",
-  "tb.queues_tip": "キューとスケジューラー",
-  "tb.details_tip": "詳細パネルの表示を切り替え",
+  "tb.queues_tip": "キューとスケジューラー (Ctrl+Q)",
+  "tb.details_tip": "詳細パネルの表示を切り替え (Ctrl+D)",
   "tb.settings_tip": "設定 (Ctrl+,)",
   "search.hint": "ダウンロードを検索",
   "win.minimize": "最小化",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}、時",
   "a11y.minutes": "{what}、分",
 
-  "sb.new_best": "最高記録: {speed}"
+  "sb.new_best": "最高記録: {speed}",
+
+  "search.count": "{total} 件中 {n} 件",
+  "keys.details": "詳細パネルの表示/非表示",
+  "keys.queues": "キューとスケジューラー",
+  "nav.add_queue": "新しいキュー",
+  "q.sub_running": "実行中 · {max} 件中 {n} 件",
+  "q.sub_starts": "{time} に開始",
+  "q.sub_limit": "制限 {speed}",
+  "drag.n": "{n} 件のダウンロード"
 }

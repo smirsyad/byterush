@@ -8,8 +8,8 @@
   "tb.delete_tip": "Aus der Liste entfernen (Entf)",
   "tb.start_queue_tip": "Warteschlange „{name}“ starten",
   "tb.stop_queue_tip": "Warteschlange „{name}“ stoppen",
-  "tb.queues_tip": "Warteschlangen und Zeitplan",
-  "tb.details_tip": "Detailbereich ein- oder ausblenden",
+  "tb.queues_tip": "Warteschlangen und Zeitplan (Ctrl+Q)",
+  "tb.details_tip": "Detailbereich ein- oder ausblenden (Ctrl+D)",
   "tb.settings_tip": "Einstellungen (Ctrl+,)",
   "search.hint": "Downloads durchsuchen",
   "win.minimize": "Minimieren",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}, Stunden",
   "a11y.minutes": "{what}, Minuten",
 
-  "sb.new_best": "Neuer Rekord: {speed}"
+  "sb.new_best": "Neuer Rekord: {speed}",
+
+  "search.count": "{n} von {total}",
+  "keys.details": "Detailbereich ein- oder ausblenden",
+  "keys.queues": "Warteschlangen und Planer",
+  "nav.add_queue": "Neue Warteschlange",
+  "q.sub_running": "Läuft · {n} von {max}",
+  "q.sub_starts": "Startet {time}",
+  "q.sub_limit": "Limit {speed}",
+  "drag.n": "{n} Downloads"
 }

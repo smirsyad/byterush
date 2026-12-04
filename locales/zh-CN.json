@@ -8,8 +8,8 @@
   "tb.delete_tip": "从列表中移除 (Del)",
   "tb.start_queue_tip": "开始队列“{name}”",
   "tb.stop_queue_tip": "停止队列“{name}”",
-  "tb.queues_tip": "队列与计划任务",
-  "tb.details_tip": "显示或隐藏详情面板",
+  "tb.queues_tip": "队列与计划任务 (Ctrl+Q)",
+  "tb.details_tip": "显示或隐藏详情面板 (Ctrl+D)",
   "tb.settings_tip": "设置 (Ctrl+,)",
   "search.hint": "搜索下载",
   "win.minimize": "最小化",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}，小时",
   "a11y.minutes": "{what}，分钟",
 
-  "sb.new_best": "新纪录：{speed}"
+  "sb.new_best": "新纪录：{speed}",
+
+  "search.count": "{total} 个中的 {n} 个",
+  "keys.details": "显示或隐藏详细信息面板",
+  "keys.queues": "队列和计划",
+  "nav.add_queue": "新建队列",
+  "q.sub_running": "运行中 · {n}/{max}",
+  "q.sub_starts": "{time} 开始",
+  "q.sub_limit": "限速 {speed}",
+  "drag.n": "{n} 个下载"
 }

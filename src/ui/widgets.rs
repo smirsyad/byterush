@@ -829,6 +829,19 @@ pub enum Icon {
     ClearList,
     /// Play that folds into pause: `on` (0..1) is how far (0 play, 1 pause).
     PlayPause,
+    // Sidebar: library views, categories, queues.
+    NavAll,
+    NavDown,
+    NavDone,
+    NavWaiting,
+    NavQueue,
+    CatArchive,
+    CatDocument,
+    CatMusic,
+    CatProgram,
+    CatVideo,
+    CatImage,
+    CatOther,
 }
 
 /// Draws `icon` centred on `c` inside a `size`-pixel box.
@@ -957,6 +970,89 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
             let s = if icon == Icon::Close { thin } else { line };
             p.line_segment([rot(-0.5, -0.5, a, 0.0, 0.0), rot(0.5, 0.5, a, 0.0, 0.0)], s);
             p.line_segment([rot(0.5, -0.5, a, 0.0, 0.0), rot(-0.5, 0.5, a, 0.0, 0.0)], s);
+        }
+        Icon::NavAll => {
+            // The rows of a list; the top one slides in a little.
+            let dx = 0.1 * k;
+            for (i, y) in [-0.6f32, 0.0, 0.6].iter().enumerate() {
+                p.line_segment([pt(-0.8 + if i == 0 { dx } else { 0.0 }, *y), pt(0.8, *y)], line);
+            }
+        }
+        Icon::NavDown => {
+            // An arrow dropping into a tray; it dips on hover.
+            let d = 0.14 * k;
+            p.line_segment([pt(0.0, -0.85 + d), pt(0.0, 0.3 + d)], line);
+            p.add(Shape::line(vec![pt(-0.42, -0.12 + d), pt(0.0, 0.3 + d), pt(0.42, -0.12 + d)], line));
+            p.add(Shape::line(vec![pt(-0.85, 0.3), pt(-0.85, 0.82), pt(0.85, 0.82), pt(0.85, 0.3)], line));
+        }
+        Icon::NavDone => {
+            // A ticked circle; the tick draws a little bolder on hover.
+            p.circle_stroke(pt(0.0, 0.0), h * 0.82, line);
+            p.add(Shape::line(vec![pt(-0.38, 0.02), pt(-0.1, 0.3), pt(0.42, -0.26)], Stroke::new(1.6 + 0.4 * k, col)));
+        }
+        Icon::NavWaiting => {
+            // An hourglass that tips a little on hover.
+            let a = 0.35 * k;
+            let r = |x: f32, y: f32| rot(x, y, a, 0.0, 0.0);
+            p.line_segment([r(-0.6, -0.82), r(0.6, -0.82)], line);
+            p.line_segment([r(-0.6, 0.82), r(0.6, 0.82)], line);
+            p.add(Shape::line(vec![r(-0.45, -0.82), r(0.45, -0.82), r(0.0, 0.0), r(0.45, 0.82), r(-0.45, 0.82), r(0.0, 0.0), r(-0.45, -0.82)], line));
+        }
+        Icon::NavQueue => {
+            // Rows waiting their turn, the last one led by a small arrow.
+            let dx = 0.12 * k;
+            p.line_segment([pt(-0.8, -0.6), pt(0.8, -0.6)], line);
+            p.line_segment([pt(-0.8, 0.0), pt(0.8, 0.0)], line);
+            p.line_segment([pt(-0.8, 0.6), pt(0.1, 0.6)], line);
+            p.add(Shape::convex_polygon(vec![pt(0.35 + dx, 0.3), pt(0.85 + dx, 0.6), pt(0.35 + dx, 0.9)], col, Stroke::NONE));
+        }
+        Icon::CatArchive => {
+            // A box whose lid lifts.
+            let l = -0.14 * k;
+            p.rect_stroke(Rect::from_min_max(pt(-0.78, -0.3), pt(0.78, 0.82)), 1.5, line, StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(pt(-0.9, -0.72 + l), pt(0.9, -0.3 + l)), 1.5, line, StrokeKind::Middle);
+            p.line_segment([pt(-0.25, 0.1), pt(0.25, 0.1)], line);
+        }
+        Icon::CatDocument => {
+            // A page with lines; the folded corner lifts.
+            let f = 0.08 * k;
+            p.add(Shape::closed_line(vec![pt(-0.62, -0.85), pt(0.22, -0.85), pt(0.66, -0.41), pt(0.66, 0.85), pt(-0.62, 0.85)], line));
+            p.add(Shape::line(vec![pt(0.22, -0.85), pt(0.22 - f, -0.41 - f), pt(0.66, -0.41)], line));
+            p.line_segment([pt(-0.32, 0.05), pt(0.36, 0.05)], line);
+            p.line_segment([pt(-0.32, 0.42), pt(0.36, 0.42)], line);
+        }
+        Icon::CatMusic => {
+            // A note that bobs.
+            let b = -0.1 * k;
+            p.line_segment([pt(0.32, -0.82 + b), pt(0.32, 0.45 + b)], line);
+            p.add(Shape::line(vec![pt(0.32, -0.82 + b), pt(0.78, -0.55 + b), pt(0.78, -0.28 + b)], line));
+            p.circle_filled(pt(0.0, 0.5 + b), h * 0.34, col);
+        }
+        Icon::CatProgram => {
+            // A window; its title bar lights up.
+            p.rect_stroke(Rect::from_min_max(pt(-0.85, -0.72), pt(0.85, 0.76)), 2.0, line, StrokeKind::Middle);
+            p.line_segment([pt(-0.85, -0.32), pt(0.85, -0.32)], line);
+            p.circle_filled(pt(-0.55, -0.52), h * (0.08 + 0.04 * k), col);
+            p.circle_filled(pt(-0.3, -0.52), h * 0.08, col);
+        }
+        Icon::CatVideo => {
+            // A screen with a play mark that nudges forward.
+            let d = 0.08 * k;
+            p.rect_stroke(Rect::from_min_max(pt(-0.85, -0.62), pt(0.85, 0.62)), 2.5, line, StrokeKind::Middle);
+            p.add(Shape::convex_polygon(vec![pt(-0.22 + d, -0.32), pt(0.36 + d, 0.0), pt(-0.22 + d, 0.32)], col, Stroke::NONE));
+        }
+        Icon::CatImage => {
+            // A picture; the sun rises a little.
+            let u = -0.1 * k;
+            p.rect_stroke(Rect::from_min_max(pt(-0.85, -0.7), pt(0.85, 0.7)), 2.0, line, StrokeKind::Middle);
+            p.add(Shape::line(vec![pt(-0.85, 0.48), pt(-0.28, -0.08), pt(0.18, 0.36), pt(0.42, 0.12), pt(0.85, 0.48)], line));
+            p.circle_filled(pt(0.42, -0.32 + u), h * 0.13, col);
+        }
+        Icon::CatOther => {
+            // A plain page; the corner folds.
+            let f = 0.08 * k;
+            p.add(Shape::closed_line(vec![pt(-0.62, -0.85), pt(0.22, -0.85), pt(0.66, -0.41), pt(0.66, 0.85), pt(-0.62, 0.85)], line));
+            p.add(Shape::line(vec![pt(0.22, -0.85), pt(0.22 - f, -0.41 - f), pt(0.66, -0.41)], line));
         }
         Icon::ClearList => {
             // The list's lines; the cross turns a quarter, landing on itself.

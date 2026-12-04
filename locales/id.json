@@ -8,8 +8,8 @@
   "tb.delete_tip": "Hapus dari daftar (Del)",
   "tb.start_queue_tip": "Mulai antrean “{name}”",
   "tb.stop_queue_tip": "Hentikan antrean “{name}”",
-  "tb.queues_tip": "Antrean dan penjadwal",
-  "tb.details_tip": "Tampilkan atau sembunyikan panel detail",
+  "tb.queues_tip": "Antrean dan penjadwal (Ctrl+Q)",
+  "tb.details_tip": "Tampilkan atau sembunyikan panel detail (Ctrl+D)",
   "tb.settings_tip": "Pengaturan (Ctrl+,)",
   "search.hint": "Cari unduhan",
   "win.minimize": "Perkecil",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}, jam",
   "a11y.minutes": "{what}, menit",
 
-  "sb.new_best": "Rekor baru: {speed}"
+  "sb.new_best": "Rekor baru: {speed}",
+
+  "search.count": "{n} dari {total}",
+  "keys.details": "Tampilkan atau sembunyikan panel detail",
+  "keys.queues": "Antrean dan penjadwal",
+  "nav.add_queue": "Antrean baru",
+  "q.sub_running": "Berjalan · {n} dari {max}",
+  "q.sub_starts": "Mulai {time}",
+  "q.sub_limit": "Batas {speed}",
+  "drag.n": "{n} unduhan"
 }

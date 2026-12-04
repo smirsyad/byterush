@@ -239,10 +239,49 @@ impl App {
         if bar_t > 0.01 {
             self.selection_bar(ui, pal, cache, list_rect, bar_t);
         }
-        // A finished row was dragged: hand its file to Windows' drag and drop.
+        self.row_drag_step(&ctx, pal, cache);
+        // A finished row was dragged out of the window: hand its file to Windows' drag and drop.
         if let Some(id) = self.drag_out.take() {
             self.start_drag_out(id, cache);
         }
+    }
+
+    /// Rows being dragged: a small card follows the pointer; let go over a sidebar queue and
+    /// they move there; leave the window with a finished one and it becomes a file drag.
+    fn row_drag_step(&mut self, ctx: &egui::Context, pal: &Palette, cache: &RowCache) {
+        let Some((ids, grabbed)) = self.row_drag.clone() else { return };
+        let (pos, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
+        if released {
+            crate::perf::note(&format!("row drag: released over queue {:?}", self.drop_queue));
+            if let Some(q) = self.drop_queue.take() {
+                self.actions.push(Action::MoveToQueue(ids, q));
+            }
+            self.row_drag = None;
+            return;
+        }
+        let Some(pos) = pos else { return };
+        let finished = cache.row(grabbed).is_some_and(|r| r.rec.status == Status::Completed);
+        if !ctx.screen_rect().shrink(2.0).contains(pos) {
+            if finished {
+                self.drag_out = Some(grabbed);
+            }
+            self.row_drag = None;
+            return;
+        }
+        let label = match ids.as_slice() {
+            [one] => cache.row(*one).map(|r| r.rec.file_name.clone()).unwrap_or_default(),
+            many => trf("drag.n", &[("n", &many.len())]),
+        };
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("row_drag")));
+        let g = p.layout_no_wrap(label, FontId::proportional(12.5), pal.text);
+        let w = g.size().x.min(260.0) + 20.0;
+        let card = Rect::from_min_size(pos + vec2(14.0, 10.0), vec2(w, 26.0));
+        p.rect_filled(card.translate(vec2(0.0, 3.0)), 8.0, fade(pal.shadow, 0.35));
+        p.rect_filled(card, 8.0, pal.surface2);
+        p.rect_stroke(card, 8.0, Stroke::new(1.0f32, if self.drop_queue.is_some() { pal.accent } else { pal.border }), StrokeKind::Inside);
+        let clip = p.with_clip_rect(card.shrink(4.0));
+        clip.galley(pos2(card.left() + 10.0, card.center().y - g.size().y / 2.0), g, pal.text);
+        ctx.request_repaint();
     }
 
     /// A date group's heading: click to fold it away or back.
@@ -495,18 +534,22 @@ impl App {
         let ctx = ui.ctx().clone();
         let id = Id::new(("row", row.id));
         self.row_rects.insert(row.id, rect);
-        // Finished rows can be dragged out of the window as files.
+        // Rows can be dragged onto a queue in the sidebar; finished ones also out of the window,
+        // as files, once the pointer leaves it.
         let finished = row.rec.status == Status::Completed;
-        let resp = ui.interact(rect, id, if finished { Sense::CLICK | Sense::DRAG } else { Sense::CLICK });
+        let resp = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         // Read out as "name, status, 45%" (built only when a screen reader asks).
         let is_selected = self.selected.contains(&row.id);
         resp.widget_info(|| {
             let pct = row.progress().map(|p| format!(", {:.0}%", p * 100.0)).unwrap_or_default();
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, format!("{}, {}{pct}", row.rec.file_name, row.status_text()))
         });
-        if finished && resp.drag_started() {
-            self.drag_out = Some(row.id);
+        if resp.drag_started() {
+            let ids: Vec<u64> = if self.selected.contains(&row.id) { self.selected.iter().copied().collect() } else { vec![row.id] };
+            crate::perf::note(&format!("row drag: started with {} rows", ids.len()));
+            self.row_drag = Some((ids, row.id));
         }
+        let _ = finished;
         let compact = self.settings.compact_rows;
         let seen = self.seen.get(&row.id).copied().unwrap_or(0.0);
         let appear = anim::ease_out_cubic(anim::progress(now, seen, 0.5));

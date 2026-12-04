@@ -8,8 +8,8 @@
   "tb.delete_tip": "Retirer de la liste (Suppr)",
   "tb.start_queue_tip": "Démarrer la file « {name} »",
   "tb.stop_queue_tip": "Arrêter la file « {name} »",
-  "tb.queues_tip": "Files d’attente et planificateur",
-  "tb.details_tip": "Afficher ou masquer le panneau de détails",
+  "tb.queues_tip": "Files d’attente et planificateur (Ctrl+Q)",
+  "tb.details_tip": "Afficher ou masquer le panneau de détails (Ctrl+D)",
   "tb.settings_tip": "Paramètres (Ctrl+,)",
   "search.hint": "Rechercher",
   "win.minimize": "Réduire",
@@ -581,5 +581,14 @@
   "a11y.hours": "{what}, heures",
   "a11y.minutes": "{what}, minutes",
 
-  "sb.new_best": "Nouveau record : {speed}"
+  "sb.new_best": "Nouveau record : {speed}",
+
+  "search.count": "{n} sur {total}",
+  "keys.details": "Afficher ou masquer le panneau de détails",
+  "keys.queues": "Files et planificateur",
+  "nav.add_queue": "Nouvelle file",
+  "q.sub_running": "En cours · {n} sur {max}",
+  "q.sub_starts": "Démarre à {time}",
+  "q.sub_limit": "Limite {speed}",
+  "drag.n": "{n} téléchargements"
 }
