@@ -107,6 +107,20 @@ impl RowData {
         })
     }
 
+    /// `status_text`, except that a download that hasn't started, waiting in a scheduled queue
+    /// that isn't running yet, says when it starts ("Starts 02:00") instead of "Ready".
+    pub fn status_label(&self, queues: &[Queue]) -> String {
+        if self.rec.status == Status::Stopped && !self.running && !self.waiting && self.downloaded == 0 {
+            if let Some(q) = self.rec.queue_id.and_then(|id| queues.iter().find(|q| q.id == id)) {
+                if q.schedule.enabled && !q.active {
+                    let time = format!("{:02}:{:02}", q.schedule.start_h, q.schedule.start_m);
+                    return crate::i18n::trf("q.sub_starts", &[("time", &time)]);
+                }
+            }
+        }
+        self.status_text().to_string()
+    }
+
     pub fn status_rank(&self) -> u8 {
         match &self.rec.status {
             Status::Downloading => 0,
@@ -163,6 +177,11 @@ pub(crate) struct RowCache {
     pub items: Vec<Arc<Item>>,
     versions: Vec<u64>,
     was_running: Vec<bool>,
+    /// Indices of the rows that were running at the last full check.
+    running_idx: Vec<usize>,
+    /// `engine::changes()` at the last full check; while it stays the same, only running rows
+    /// need updating (a long history would otherwise cost a pass over every download per frame).
+    changes_seen: Option<u64>,
     pub rows: Vec<RowData>,
     pub index: HashMap<u64, usize>,
     /// Bumped by structural changes (status, queue, running state, size, list membership).
@@ -220,6 +239,9 @@ impl RowCache {
         let mut sig: Vec<u64> = active.iter().copied().collect();
         sig.sort_unstable();
         let generation = engine.generation();
+        // Read before looking at the rows: a change made while they're read shows next frame.
+        let changes = crate::engine::changes();
+        let mut full = true;
         self.rebuilt = false;
 
         let generation_changed = self.generation != Some(generation);
@@ -250,6 +272,20 @@ impl RowCache {
             self.queue_sig = sig;
             self.rev += 1;
             self.rebuilt = true;
+        } else if self.changes_seen == Some(changes) {
+            // Nothing changed anywhere: only running rows move (progress and speed).
+            full = false;
+            for k in 0..self.running_idx.len() {
+                let i = self.running_idx[k];
+                let item = &self.items[i];
+                let before = self.rows[i].structural_key();
+                self.rows[i].update(item, &active);
+                if self.rows[i].structural_key() != before {
+                    self.rev += 1;
+                } else {
+                    self.live_rev += 1;
+                }
+            }
         } else {
             for i in 0..self.items.len() {
                 let item = &self.items[i];
@@ -271,13 +307,14 @@ impl RowCache {
             }
         }
 
+        self.changes_seen = Some(changes);
+        if full {
+            self.running_idx = self.was_running.iter().enumerate().filter(|(_, r)| **r).map(|(i, _)| i).collect();
+        }
         self.total_speed = 0.0;
-        self.any_running = false;
-        for (i, &running) in self.was_running.iter().enumerate() {
-            if running {
-                self.any_running = true;
-                self.total_speed += self.rows[i].speed;
-            }
+        self.any_running = !self.running_idx.is_empty();
+        for &i in &self.running_idx {
+            self.total_speed += self.rows[i].speed;
         }
 
         if self.counts_rev != Some(self.rev) {

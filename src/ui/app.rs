@@ -135,6 +135,8 @@ pub struct App {
     pub(crate) launch_targets: HashMap<u64, egui::Rect>,
     /// The add dialog's button, until the next Add action uses it.
     pending_launch: Option<egui::Rect>,
+    /// A download just added, to scroll into view once it reaches the list (until the time).
+    pub(crate) pending_reveal: Option<(u64, f64)>,
     /// Rows being dragged inside the window (to drop on a queue): the ids, and the row grabbed.
     pub(crate) row_drag: Option<(Vec<u64>, u64)>,
     /// The sidebar queue under a dragged row, if any (set by the sidebar each frame).
@@ -331,6 +333,7 @@ impl App {
             launches: Vec::new(),
             launch_targets: HashMap::new(),
             pending_launch: None,
+            pending_reveal: None,
             row_drag: None,
             drop_queue: None,
             nav_content_h: f32::INFINITY,
@@ -637,6 +640,8 @@ impl App {
                     self.toasts.push_with(trf("upd.toast", &[("v", &version)]), ToastKind::Info, now, actions);
                 }
                 Event::Failed { id, name, error, retry_minutes } => {
+                    // In plain words; the server's own message stays in the Log.
+                    let error = super::widgets::friendly_error(&error);
                     if self.settings.notify {
                         let msg = trf("toast.failed", &[("name", &name), ("error", &error)]);
                         let actions = vec![(tr("menu.log").to_string(), ToastAction::ShowLog(id))];
@@ -1039,6 +1044,7 @@ impl App {
                     }
                     let single = req.urls.len() == 1;
                     let count = req.urls.len();
+                    let mut last_new = None;
                     for url in req.urls {
                         let page_ck = req.page_checksums.get(&url).cloned();
                         let file_name = if single { req.name.clone() } else { None };
@@ -1068,6 +1074,7 @@ impl App {
                             overwrite: req.overwrite,
                             headers: req.headers.clone(),
                         });
+                        last_new = Some(new_id);
                         // Fresh from the dialog: the first few fly out of its button, and each row
                         // slides in as its card lands.
                         let k = self.launches.len();
@@ -1086,6 +1093,10 @@ impl App {
                         }
                     }
                     self.pending_launch = None;
+                    // Scroll the newest one into view as soon as the list has it (a frame or two).
+                    if let Some(id) = last_new {
+                        self.pending_reveal = Some((id, now + 2.0));
+                    }
                     if count > 1 {
                         self.toasts.push(trf("toast.added_n", &[("n", &count)]), ToastKind::Info, now);
                     } else if !req.start {

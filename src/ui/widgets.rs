@@ -373,6 +373,15 @@ pub fn dot_stroke(painter: &Painter, center: Pos2, r: f32, stroke: Stroke) {
 
 /// Segmented control with a sliding highlight. Returns true when the selection changed.
 pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected: &mut usize, width: f32) -> bool {
+    segmented_with(ui, pal, id, options, None, selected, width)
+}
+
+/// `segmented` with a drawn icon before each label (it reacts to hover like the sidebar's).
+pub fn segmented_icons(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], icons: &[Icon], selected: &mut usize, width: f32) -> bool {
+    segmented_with(ui, pal, id, options, Some(icons), selected, width)
+}
+
+fn segmented_with(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], icons: Option<&[Icon]>, selected: &mut usize, width: f32) -> bool {
     let h = 34.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     let n = options.len().max(1);
@@ -398,13 +407,23 @@ pub fn segmented(ui: &mut Ui, pal: &Palette, id: Id, options: &[&str], selected:
         }
         let closeness = (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0);
         let idle = if resp.hovered() { pal.text } else { pal.text_dim };
-        ui.painter().text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            opt,
-            FontId::proportional(14.0),
-            lerp_color(idle, pal.on_accent, closeness),
-        );
+        let col = lerp_color(idle, pal.on_accent, closeness);
+        match icons.and_then(|ics| ics.get(i)) {
+            Some(&icon) => {
+                // Icon and label centred together; the label on the cap-height centre line.
+                let font = FontId::proportional(14.0);
+                let tw = ui.painter().layout_no_wrap(opt.to_string(), font.clone(), col).size().x;
+                let total = 14.0 + 7.0 + tw;
+                let x0 = r.center().x - total / 2.0;
+                let hover = anim::bool_anim(ui.ctx(), id.with(("ih", i)), resp.hovered(), 16.0);
+                paint_icon_anim(ui.painter(), pos2(x0 + 7.0, r.center().y), 14.0, icon, col, hover, 0.0);
+                let dy = text_center_dy(ui.ctx(), 14.0);
+                ui.painter().text(pos2(x0 + 21.0, r.center().y + dy), Align2::LEFT_CENTER, opt, font, col);
+            }
+            None => {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, opt, FontId::proportional(14.0), col);
+            }
+        }
     }
     changed
 }
@@ -585,6 +604,140 @@ pub fn paint_segments(
 
 /// Scrolling speed graph. New samples slide in from the right continuously.
 #[allow(clippy::too_many_arguments)]
+/// Which plain-words message (a locale key) fits a download's raw error, if any.
+pub fn error_kind(raw: &str) -> Option<&'static str> {
+    let l = raw.to_ascii_lowercase();
+    let code = error_code(&l);
+    Some(match code {
+        Some(404 | 410 | 550) => "err.gone",
+        Some(401 | 403 | 530) => "err.denied",
+        Some(408 | 429 | 500..=599) => "err.server",
+        _ if l.contains("rate limited") => "err.server",
+        _ if ["dns error", "connection failed", "connection lost", "connection closed", "timed out", "error sending request"]
+            .iter()
+            .any(|t| l.contains(t)) =>
+        {
+            "err.network"
+        }
+        _ if l.contains("access is denied") || l.contains("os error 5)") || l.contains("permission denied") => "err.access",
+        _ => return None,
+    })
+}
+
+/// The HTTP status (or FTP reply) code in a raw error ("server responded 404 Not Found").
+fn error_code(lower: &str) -> Option<u16> {
+    ["responded ", "replied "].iter().find_map(|k| {
+        let i = lower.find(k)? + k.len();
+        lower.get(i..i + 3)?.parse().ok()
+    })
+}
+
+/// A download's error in plain words ("The file isn't on the server any more (404)"); the raw
+/// text when it's nothing recognised.
+pub fn friendly_error(raw: &str) -> String {
+    match error_kind(raw) {
+        Some(key) => {
+            let text = crate::i18n::tr(key);
+            match error_code(&raw.to_ascii_lowercase()) {
+                Some(c) => format!("{text} ({c})"),
+                None => text.to_string(),
+            }
+        }
+        None => raw.to_string(),
+    }
+}
+
+/// A jump requested by a scroll cue's button, to apply when that scroll area is next shown
+/// (`ScrollArea::vertical_scroll_offset`).
+pub fn take_scroll_jump(ctx: &Context, id: Id) -> Option<f32> {
+    ctx.data_mut(|d| d.remove_temp::<f32>(id.with("jump")))
+}
+
+/// Shows that a scroll area has more to see: its edge fades where content continues, and a
+/// small round arrow at the bottom, bobbing gently, scrolls down most of a view when clicked.
+/// `bg` is the colour behind the area; `gutter` is kept clear on the right for the scroll bar.
+/// `at_right` puts the arrow at the right edge (for tables, where the middle holds a column).
+#[allow(clippy::too_many_arguments)]
+pub fn scroll_cue(ui: &Ui, pal: &Palette, id: Id, view: Rect, offset_y: f32, content_h: f32, bg: Color32, gutter: f32, at_right: bool) {
+    let ctx = ui.ctx().clone();
+    let more_up = anim::smooth(&ctx, id.with("up"), if offset_y > 1.0 { 1.0 } else { 0.0 }, 12.0);
+    let more_down = anim::smooth(&ctx, id.with("down"), if offset_y + view.height() < content_h - 1.0 { 1.0 } else { 0.0 }, 12.0);
+    let painter = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
+    let band_w = (view.width() - gutter).max(0.0);
+    for (top, k) in [(true, more_up), (false, more_down)] {
+        if k < 0.01 {
+            continue;
+        }
+        let h = 28.0f32.min(view.height() * 0.3);
+        let band = if top {
+            Rect::from_min_size(view.min, vec2(band_w, h))
+        } else {
+            Rect::from_min_size(pos2(view.left(), view.bottom() - h), vec2(band_w, h))
+        };
+        let (a, b) = if top { (fade(bg, k), fade(bg, 0.0)) } else { (fade(bg, 0.0), fade(bg, k)) };
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(band.left_top(), a);
+        mesh.colored_vertex(band.right_top(), a);
+        mesh.colored_vertex(band.left_bottom(), b);
+        mesh.colored_vertex(band.right_bottom(), b);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        painter.add(Shape::mesh(mesh));
+    }
+    if more_down < 0.01 {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let bob = if anim::enabled() { ((now * 2.4).sin() as f32) * 1.5 } else { 0.0 };
+    let x = if at_right { view.left() + band_w - 16.0 } else { view.left() + band_w / 2.0 };
+    let c = pos2(x, view.bottom() - 15.0 + bob * more_down);
+    let r = ui.interact(Rect::from_center_size(c, vec2(26.0, 26.0)), id.with("btn"), Sense::click());
+    let r = named(r, crate::i18n::tr("set.more_below"));
+    let hover = anim::bool_anim(&ctx, r.id.with("h"), r.hovered(), 16.0);
+    painter.circle_filled(c, 11.0, fade(lerp_color(pal.surface2, pal.accent, 0.18 + 0.22 * hover), more_down));
+    painter.circle_stroke(c, 11.0, Stroke::new(1.0f32, fade(pal.border, more_down)));
+    let st = Stroke::new(1.6f32, fade(lerp_color(pal.text_dim, pal.text, hover), more_down));
+    let k = 4.0;
+    painter.line_segment([pos2(c.x - k, c.y - k * 0.4), pos2(c.x, c.y + k * 0.6)], st);
+    painter.line_segment([pos2(c.x, c.y + k * 0.6), pos2(c.x + k, c.y - k * 0.4)], st);
+    if r.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if r.clicked() {
+        let y = (offset_y + view.height() * 0.8).min(content_h - view.height()).max(0.0);
+        ctx.data_mut(|d| d.insert_temp(id.with("jump"), y));
+    }
+    anim::request_live_frame(&ctx);
+}
+
+/// `text` shortened in the middle with "…" to fit `max_w` at `size`, so its end (a file name)
+/// stays visible.
+pub fn elide_middle(painter: &Painter, text: &str, size: f32, max_w: f32) -> String {
+    let font = FontId::proportional(size);
+    let w = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if w(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let make = |k: usize| {
+        let head = k * 2 / 5;
+        let tail = k - head;
+        let a: String = chars[..head].iter().collect();
+        let b: String = chars[chars.len() - tail..].iter().collect();
+        format!("{a}…{b}")
+    };
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if w(&make(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    make(lo)
+}
+
 pub fn paint_graph(
     painter: &Painter,
     ctx: &Context,
@@ -668,13 +821,17 @@ pub fn paint_graph(
             pal.text_faint,
         );
     }
-    painter.text(
-        rect.left_top() + vec2(12.0, 8.0),
-        Align2::LEFT_TOP,
-        util::format_speed((max / 1.2) as f64),
-        FontId::proportional(11.0),
-        pal.text_faint,
-    );
+    let real_peak = history.iter().copied().fold(0.0f32, f32::max);
+    if history.len() >= 2 && real_peak > 0.0 {
+        // Labelled as the peak, so it doesn't read as a second, different current speed.
+        painter.text(
+            rect.left_top() + vec2(12.0, 8.0),
+            Align2::LEFT_TOP,
+            crate::i18n::trf("graph.peak", &[("speed", &util::format_speed(real_peak as f64))]),
+            FontId::proportional(11.0),
+            pal.text_faint,
+        );
+    }
 }
 
 pub fn paint_spinner(painter: &Painter, center: Pos2, radius: f32, color: Color32, time: f64) {
@@ -944,6 +1101,8 @@ pub fn paint_wordmark_tinted(painter: &Painter, left_top: Pos2, size: f32, text_
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Icon {
+    /// An "i" in a circle (About).
+    Info,
     Play,
     Pause,
     Trash,
@@ -1172,6 +1331,12 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
             let na = std::f32::consts::PI * (1.3 + 0.35 * k);
             p.line_segment([pt(0.0, 0.25), pt(0.6 * na.cos(), 0.25 + 0.6 * na.sin())], line);
             p.circle_filled(pt(0.0, 0.25), h * 0.13, col);
+        }
+        Icon::Info => {
+            // The dot hops up a little on hover.
+            p.circle_stroke(c, h * 0.9, line);
+            p.circle_filled(pt(0.0, -0.42 - 0.12 * k), h * 0.12, col);
+            p.line_segment([pt(0.0, -0.08), pt(0.0, 0.5)], line);
         }
         Icon::Hash => {
             // Leans a little further on hover.

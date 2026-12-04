@@ -297,6 +297,15 @@ pub struct Stats {
     last_total: u64,
 }
 
+/// Bumped whenever any download's version or running state changes, so the UI can tell in one
+/// read that nothing changed instead of checking every download each frame.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// See `CHANGES`.
+pub fn changes() -> u64 {
+    CHANGES.load(Relaxed)
+}
+
 pub struct Item {
     pub id: u64,
     pub rec: Mutex<DownloadRecord>,
@@ -379,6 +388,7 @@ impl Item {
 
     fn touch(&self) {
         self.version.fetch_add(1, Relaxed);
+        CHANGES.fetch_add(1, Relaxed);
     }
 
     pub fn user_paused(&self) -> bool {
@@ -1738,6 +1748,7 @@ impl Inner {
         let token = CancellationToken::new();
         *task = Some(token.clone());
         item.running.store(true, Relaxed);
+        CHANGES.fetch_add(1, Relaxed);
         item.log(LogEntry::Started);
         drop(task);
         self.rt.spawn(run_download(self.clone(), item, token));
@@ -2476,6 +2487,7 @@ async fn run_download(inner: Arc<Inner>, item: Arc<Item>, token: CancellationTok
         let mut task = item.task.lock();
         *task = None;
         item.running.store(false, Relaxed);
+        CHANGES.fetch_add(1, Relaxed);
     }
     match &event {
         Some(Event::Completed { .. }) => {

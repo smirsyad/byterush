@@ -25,6 +25,12 @@ impl App {
             return;
         }
         let Some(row) = row else { return };
+        // The panel takes its height from the bottom of the list, which keeps its scroll
+        // position: a selected row near the bottom would end up underneath. While the panel
+        // slides up, or its edge is dragged higher, the list follows to keep the row in view.
+        if open && (t < 0.999 || self.details_drag.is_some()) {
+            self.scroll_to = Some(row.id);
+        }
         let ease = anim::ease_out_cubic(t);
         // Drag the top edge to resize; the height is remembered (double-click: back to default).
         let max_h = (ctx.screen_rect().height() * 0.55).max(MIN_H + 20.0);
@@ -100,26 +106,50 @@ impl App {
         let cat = row.rec.category();
         let ccol = theme::category_color(cat);
         let ic = pos2(area.left() + 22.0, area.top() + 22.0);
-        widgets::icon_disc(&painter, ic, 22.0, cat.icon(), ccol, 1.0);
+        let own = completed.then(|| self.file_icons.get(&row.rec)).flatten();
+        match own {
+            Some(tex) => {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                painter.image(tex, Rect::from_center_size(ic, vec2(40.0, 40.0)), uv, Color32::WHITE);
+            }
+            None => widgets::icon_disc(&painter, ic, 22.0, cat.icon(), ccol, 1.0),
+        }
         let name_r = paint_text(&painter, pos2(ic.x + 34.0, area.top() + 2.0), Align2::LEFT_TOP, &row.rec.file_name, 16.0, pal.text, left_w - 60.0);
         let scol = anim::smooth_color(&ctx, Id::new(("dsc", row.id)), status_color(pal, row), 8.0);
         let pulse = (row.rec.status == Status::Downloading && anim::enabled()).then(|| ((now * 0.9) % 1.0) as f32);
-        let badge = widgets::paint_badge(&painter, pos2(ic.x + 34.0, area.top() + 37.0), row.status_text(), scol, 1.0, pulse);
-        widgets::a11y_label(ui, name_r.union(badge), Id::new(("a11y_det_name", row.id)), format!("{}, {}", row.rec.file_name, row.status_text()));
-        self.details_tabs(ui, pal, badge, area.left() + left_w);
+        let status = row.status_label(&self.queues);
+        let badge = widgets::paint_badge(&painter, pos2(ic.x + 34.0, area.top() + 37.0), &status, scol, 1.0, pulse);
+        widgets::a11y_label(ui, name_r.union(badge), Id::new(("a11y_det_name", row.id)), format!("{}, {status}", row.rec.file_name));
+        let summary = header_summary(row);
+        let sx_text = badge.right() + 10.0;
+        paint_text(&painter, pos2(sx_text, badge.center().y), Align2::LEFT_CENTER, &summary, 12.0, pal.text_faint, (area.left() + left_w - sx_text).max(0.0));
+        // Info · Connections · Log head the area they switch, on the right.
+        let sx = area.left() + left_w + 28.0;
+        self.details_tabs(ui, pal, sx, area.top() + 9.0);
+        let top = area.top() + 30.0;
 
         let y0 = area.top() + 62.0;
         let label_w = 78.0;
         let kv = |ui: &Ui, y: f32, k: &str, v: &str| {
             let a = paint_text(&painter, pos2(area.left(), y), Align2::LEFT_TOP, k, 12.0, pal.text_faint, label_w - 6.0);
-            let b = paint_text(&painter, pos2(area.left() + label_w, y), Align2::LEFT_TOP, v, 12.0, pal.text_dim, left_w - label_w - 4.0);
+            let vw = left_w - label_w - 4.0;
+            let shown = widgets::elide_middle(&painter, v, 12.0, vw);
+            let b = paint_text(&painter, pos2(area.left() + label_w, y), Align2::LEFT_TOP, &shown, 12.0, pal.text_dim, vw);
             widgets::a11y_label(ui, a.union(b), Id::new(("a11y_kv", k)), format!("{k}: {v}"));
+            if shown != v {
+                ui.interact(b, Id::new(("det_kv_tip", k)), Sense::hover()).on_hover_text(v);
+            }
         };
         kv(ui, y0, tr("det.link"), &row.rec.url);
         kv(ui, y0 + 19.0, tr("det.saved_to"), &row.rec.path().display().to_string());
         if let Status::Failed(e) = &row.rec.status {
-            let r = paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, e, 12.0, pal.danger, left_w);
-            widgets::a11y_label(ui, r, Id::new("a11y_det_err"), trf("log.failed", &[("error", e)]));
+            // In plain words; the server's own message on hover (and in the Log tab).
+            let plain = widgets::friendly_error(e);
+            let r = paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, &plain, 12.0, pal.danger, left_w);
+            widgets::a11y_label(ui, r, Id::new("a11y_det_err"), trf("log.failed", &[("error", &plain)]));
+            if plain != *e {
+                ui.interact(r, Id::new(("det_err_tip", row.id)), Sense::hover()).on_hover_text(e.as_str());
+            }
         } else if let Some((text, col)) = checksum_line(pal, row) {
             paint_text(&painter, pos2(area.left(), y0 + 38.0), Align2::LEFT_TOP, tr("det.checksum"), 12.0, pal.text_faint, label_w - 6.0);
             let mut vx = area.left() + label_w;
@@ -154,16 +184,23 @@ impl App {
             } else if widgets::button(ui, pal, tr("det.open"), Kind::Primary, true).clicked() {
                 self.actions.push(Action::OpenFile(row.id));
             }
+            // A refused or missing file usually needs a fresh link from the site.
+            if let Status::Failed(e) = &row.rec.status {
+                if matches!(widgets::error_kind(e), Some("err.denied" | "err.gone"))
+                    && widgets::icon_text_button(ui, pal, Icon::Edit, tr("menu.refresh"), Kind::Secondary, true).clicked()
+                {
+                    self.actions.push(Action::RefreshLink(row.id));
+                }
+            }
             if widgets::icon_text_button(ui, pal, Icon::Folder, tr("det.folder"), Kind::Secondary, true).clicked() {
                 self.actions.push(Action::OpenFolder(row.id));
             }
-            if widgets::icon_text_button(ui, pal, Icon::Link, tr("det.copy"), Kind::Ghost, true).clicked() {
+            if widgets::icon_text_button(ui, pal, Icon::Link, tr("det.copy"), Kind::Secondary, true).clicked() {
                 self.actions.push(Action::CopyLink(vec![row.id]));
             }
         });
 
         // Stats grid
-        let sx = area.left() + left_w + 28.0;
         let col_w = 132.0;
         let dl = row.downloaded;
         let parts_left = row.rec.segments.iter().filter(|s| !s.is_done()).count();
@@ -171,12 +208,12 @@ impl App {
         let seg_top = area.top() + 172.0 + extra;
         match self.details_tab {
             1 => {
-                parts_table(ui, pal, row, Rect::from_min_max(pos2(sx, area.top()), pos2(area.right() - 40.0, seg_top - 10.0)));
+                parts_table(ui, pal, row, Rect::from_min_max(pos2(sx, top), pos2(area.right() - 12.0, seg_top - 10.0)));
                 self.segment_map(&painter, &ctx, pal, row, area, seg_top, completed, now);
                 return;
             }
             2 => {
-                log_list(ui, pal, row.id, log, Rect::from_min_max(pos2(sx, area.top()), pos2(area.right() - 40.0, area.bottom())));
+                log_list(ui, pal, row.id, log, Rect::from_min_max(pos2(sx, top), pos2(area.right() - 12.0, area.bottom())));
                 return;
             }
             _ => {}
@@ -184,12 +221,23 @@ impl App {
         let stats = [
             (tr("det.size"), row.rec.total_size.map(util::format_size).unwrap_or_else(|| tr("list.unknown").into())),
             (tr("det.downloaded"), util::format_size(dl)),
-            (tr("det.speed"), if row.running { util::format_speed(row.speed) } else { "—".into() }),
-            (tr("det.time_left"), row.eta().map(util::format_eta).unwrap_or_else(|| "—".into())),
+            if completed {
+                (tr("det.finished"), row.rec.completed_at.map(short_datetime).unwrap_or_else(|| "—".into()))
+            } else {
+                (tr("det.speed"), if row.running { util::format_speed(row.speed) } else { "—".into() })
+            },
+            if completed {
+                (tr("col.added"), short_datetime(row.rec.added_at))
+            } else {
+                (tr("det.time_left"), row.eta().map(util::format_eta).unwrap_or_else(|| "—".into()))
+            },
             (
                 tr("det.connections"),
                 if row.running {
                     trf("det.conn_active", &[("active", &parts_left), ("max", &max)])
+                } else if completed {
+                    // How many it used; "max" only means something while it can still run.
+                    max.to_string()
                 } else {
                     trf("det.conn_max", &[("max", &max)])
                 },
@@ -208,7 +256,7 @@ impl App {
         ];
         for (i, (k, v)) in stats.iter().enumerate() {
             let cx = sx + (i % 2) as f32 * col_w;
-            let cy = area.top() + (i / 2) as f32 * 42.0;
+            let cy = top + 4.0 + (i / 2) as f32 * 38.0;
             let a = paint_text(&painter, pos2(cx, cy), Align2::LEFT_TOP, k, 11.0, pal.text_faint, col_w - 8.0);
             let b = paint_text(&painter, pos2(cx, cy + 15.0), Align2::LEFT_TOP, v, 14.0, pal.text, col_w - 8.0);
             widgets::a11y_label(ui, a.union(b), Id::new(("a11y_stat", i)), format!("{k}: {v}"));
@@ -216,25 +264,33 @@ impl App {
 
         // Speed graph (leaves room for the hide button in the corner)
         let gx = sx + col_w * 2.0 + 12.0;
-        let graph = Rect::from_min_max(pos2(gx, area.top()), pos2(area.right() - 32.0, area.top() + 154.0 + extra));
+        let graph = Rect::from_min_max(pos2(gx, top), pos2(area.right() - 12.0, area.top() + 154.0 + extra));
         if graph.width() > 140.0 {
-            widgets::paint_graph(&painter, &ctx, Id::new(("graph", row.id)), graph, history, since_sample, pal, row.running, now);
+            if completed && history.len() < 2 {
+                // Nothing recorded this session: a summary instead of an empty graph.
+                painter.rect_filled(graph, 10.0, pal.surface2);
+                let c = graph.center();
+                widgets::paint_mark(&painter, pos2(c.x, c.y - 12.0), 16.0, true, pal.success);
+                let when = row.rec.completed_at.map(short_datetime).unwrap_or_default();
+                let text = trf("det.finished_at", &[("when", &when)]);
+                paint_text(&painter, pos2(c.x, c.y + 14.0), Align2::CENTER_CENTER, &text, 12.0, pal.text_dim, graph.width() - 16.0);
+            } else {
+                widgets::paint_graph(&painter, &ctx, Id::new(("graph", row.id)), graph, history, since_sample, pal, row.running, now);
+            }
         }
 
         self.segment_map(&painter, &ctx, pal, row, area, seg_top, completed, now);
     }
 
-    /// Info · Connections · Log, beside the status badge (ending near `right`).
-    fn details_tabs(&mut self, ui: &mut Ui, pal: &Palette, badge: Rect, right: f32) {
+    /// Info · Connections · Log, at the top of the area they switch (from `left`, centred on `y`).
+    fn details_tabs(&mut self, ui: &mut Ui, pal: &Palette, left: f32, y: f32) {
         let ctx = ui.ctx().clone();
         let painter = ui.painter().clone();
         let labels = [tr("det.tab_info"), tr("det.tab_parts"), tr("det.tab_log")];
         let font = FontId::proportional(12.5);
         let widths: Vec<f32> = labels.iter().map(|l| painter.layout_no_wrap(l.to_string(), font.clone(), pal.text).size().x).collect();
         let gap = 16.0;
-        let total: f32 = widths.iter().sum::<f32>() + gap * (labels.len() - 1) as f32;
-        let mut x = (right - total).max(badge.right() + 18.0);
-        let y = badge.center().y;
+        let mut x = left;
         let mut xs = Vec::new();
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, y - 11.0), vec2(widths[i], 22.0));
@@ -281,6 +337,36 @@ impl App {
     }
 }
 
+/// A quiet "nothing here" in the middle of an area: an icon over one line of text.
+fn empty_state(painter: &egui::Painter, pal: &Palette, region: Rect, icon: Icon, text: &str) {
+    let c = region.center();
+    widgets::paint_icon(painter, pos2(c.x, c.y - 12.0), 18.0, icon, pal.text_faint);
+    paint_text(painter, pos2(c.x, c.y + 12.0), Align2::CENTER_CENTER, text, 12.0, pal.text_faint, region.width() - 16.0);
+}
+
+/// A date and time as the list's Added column shows it.
+fn short_datetime(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|d| {
+            let fmt = if crate::i18n::current() == crate::i18n::Language::En { "%b %d, %H:%M" } else { "%Y-%m-%d %H:%M" };
+            d.with_timezone(&chrono::Local).format(fmt).to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// One line beside the status badge: size and finish time, or progress so far.
+fn header_summary(row: &RowData) -> String {
+    let size = row.rec.total_size.map(util::format_size);
+    if row.rec.status == Status::Completed {
+        let when = row.rec.completed_at.map(|t| trf("det.finished_at", &[("when", &short_datetime(t))]));
+        return [size, when].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    }
+    match size {
+        Some(total) => trf("det.of_total", &[("done", &util::format_size(row.downloaded)), ("total", &total)]),
+        None => util::format_size(row.downloaded),
+    }
+}
+
 /// The details panel's checksum line: what the file is checked against, and the result.
 fn checksum_line(pal: &Palette, row: &RowData) -> Option<(String, Color32)> {
     let r = &row.rec;
@@ -303,7 +389,7 @@ fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
     let segs = &row.rec.segments;
     if segs.is_empty() {
         let msg = if row.rec.status == Status::Completed { tr("det.parts_done") } else { tr("det.parts_none") };
-        paint_text(&painter, pos2(region.left(), region.top() + 4.0), Align2::LEFT_TOP, msg, 12.0, pal.text_faint, region.width());
+        empty_state(&painter, pal, region, Icon::Hash, msg);
         return;
     }
     // Columns: part, range, progress bar + percent, state.
@@ -314,7 +400,12 @@ fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
     }
     let list = Rect::from_min_max(pos2(region.left(), region.top() + 20.0), region.max);
     ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
-        ScrollArea::vertical().id_salt(("parts", row.id)).auto_shrink([false, false]).show(ui, |ui| {
+        let cue = Id::new(("parts_cue", row.id));
+        let mut sa = ScrollArea::vertical().id_salt(("parts", row.id)).auto_shrink([false, false]);
+        if let Some(y) = widgets::take_scroll_jump(ui.ctx(), cue) {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = sa.show(ui, |ui| {
             for (i, s) in segs.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                 let p = ui.painter();
@@ -342,6 +433,7 @@ fn parts_table(ui: &mut Ui, pal: &Palette, row: &RowData, region: Rect) {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
             }
         });
+        widgets::scroll_cue(ui, pal, cue, out.inner_rect, out.state.offset.y, out.content_size.y, pal.surface, 10.0, true);
     });
 }
 
@@ -351,11 +443,16 @@ const TIME_W: f32 = 58.0;
 
 fn log_list(ui: &mut Ui, pal: &Palette, id: u64, log: &[(i64, LogEntry)], region: Rect) {
     if log.is_empty() {
-        paint_text(ui.painter(), pos2(region.left(), region.top() + 4.0), Align2::LEFT_TOP, tr("det.log_empty"), 12.0, pal.text_faint, region.width());
+        empty_state(ui.painter(), pal, region, Icon::CatDocument, tr("det.log_empty"));
         return;
     }
     ui.scope_builder(UiBuilder::new().max_rect(region), |ui| {
-        ScrollArea::vertical().id_salt(("log", id)).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        let cue = Id::new(("log_cue", id));
+        let mut sa = ScrollArea::vertical().id_salt(("log", id)).auto_shrink([false, false]).stick_to_bottom(true);
+        if let Some(y) = widgets::take_scroll_jump(ui.ctx(), cue) {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = sa.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for (t, e) in log {
                 let (text, col) = log_text(pal, e);
@@ -373,6 +470,8 @@ fn log_list(ui: &mut Ui, pal: &Palette, id: u64, log: &[(i64, LogEntry)], region
                 });
             }
         });
+        // Scrolled up from the newest line: the arrow takes you back down.
+        widgets::scroll_cue(ui, pal, cue, out.inner_rect, out.state.offset.y, out.content_size.y, pal.surface, 10.0, true);
     });
 }
 

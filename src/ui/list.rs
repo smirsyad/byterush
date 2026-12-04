@@ -179,6 +179,16 @@ impl App {
                 if bg.clicked() {
                     self.selected.clear();
                 }
+                // A download just added: reveal it once it's in the list (it isn't hidden by the
+                // filter or search; those are left as they are).
+                if let Some((id, until)) = self.pending_reveal {
+                    if cache.visible_ids.contains(&id) {
+                        self.scroll_to = Some(id);
+                        self.pending_reveal = None;
+                    } else if ui.input(|i| i.time) > until {
+                        self.pending_reveal = None;
+                    }
+                }
                 if let Some(target) = self.scroll_to.take() {
                     if let Some(k) = cache.visible_ids.iter().position(|id| *id == target) {
                         let y = ys.as_ref().map_or(k as f32 * row_h, |ys| ys[k]);
@@ -544,7 +554,7 @@ impl App {
         let is_selected = self.selected.contains(&row.id);
         resp.widget_info(|| {
             let pct = row.progress().map(|p| format!(", {:.0}%", p * 100.0)).unwrap_or_default();
-            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, format!("{}, {}{pct}", row.rec.file_name, row.status_text()))
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, format!("{}, {}{pct}", row.rec.file_name, row.status_label(&self.queues)))
         });
         if resp.drag_started() {
             let ids: Vec<u64> = if self.selected.contains(&row.id) { self.selected.iter().copied().collect() } else { vec![row.id] };
@@ -635,9 +645,9 @@ impl App {
                             let mins = ((left + 59) / 60).max(1);
                             // Redrawn when the minute changes, not every frame.
                             ui.ctx().request_repaint_after(std::time::Duration::from_secs(((left - 1).rem_euclid(60) + 1) as u64));
-                            (format!("{} · {e}", trf("list.retry_in", &[("n", &mins)])), fade(pal.warning, alpha))
+                            (format!("{} · {}", trf("list.retry_in", &[("n", &mins)]), widgets::friendly_error(e)), fade(pal.warning, alpha))
                         }
-                        Status::Failed(e) => (e.clone(), fade(pal.danger, alpha)),
+                        Status::Failed(e) => (widgets::friendly_error(e), fade(pal.danger, alpha)),
                         Status::Completed if row.rec.checksum_ok == Some(false) => (tr("list.ck_bad").to_string(), fade(pal.danger, alpha)),
                         _ => (row.host.clone(), faint),
                     };
@@ -712,7 +722,7 @@ impl App {
                     let scol = anim::smooth_color(&ctx, id.with("sc"), status_color(pal, row), 8.0);
                     let pulse = (row.rec.status == Status::Downloading && anim::enabled())
                         .then(|| ((now * 0.9 + row.id as f64 * 0.13) % 1.0) as f32);
-                    widgets::paint_badge(&painter, pos2(x(c) + 4.0, cy), row.status_text(), scol, alpha * (1.0 - act), pulse);
+                    widgets::paint_badge(&painter, pos2(x(c) + 4.0, cy), &row.status_label(&self.queues), scol, alpha * (1.0 - act), pulse);
                 }
                 "col.added" => {
                     let s = chrono::DateTime::from_timestamp(row.rec.added_at, 0)
@@ -890,8 +900,10 @@ impl App {
         let completed = row.rec.status == Status::Completed;
         let running = row.running;
         ui.set_min_width(250.0);
-        // Items keep their place and grey out when they don't apply, with their shortcut on the
-        // right, so the menu reads the same every time.
+        // Items that will apply later (Open file while downloading) keep their place and grey out,
+        // with their shortcut on the right, so the menu reads much the same every time. Items
+        // that can never apply to this download are left out: Resume and Refresh link on a
+        // finished file, the checksum items when it has no checksum.
         // Each item's icon is drawn (not an emoji), in room left before its label.
         let pad = widgets::menu_icon_pad(ui);
         let item = |ui: &mut Ui, enabled: bool, icon: Icon, label: &str, keys: &str| -> bool {
@@ -921,11 +933,11 @@ impl App {
                 self.actions.push(Action::Pause(ids.clone()));
                 ui.close_menu();
             }
-        } else if item(ui, !completed, Icon::Play, tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }), "Space") {
+        } else if !completed && item(ui, true, Icon::Play, tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }), "Space") {
             self.actions.push(Action::Start(ids.clone()));
             ui.close_menu();
         }
-        if item(ui, !completed && !running, Icon::Edit, tr("menu.refresh"), "") {
+        if !completed && item(ui, !running, Icon::Edit, tr("menu.refresh"), "") {
             self.actions.push(Action::RefreshLink(row.id));
             ui.close_menu();
         }
@@ -970,11 +982,11 @@ impl App {
             ui.close_menu();
         }
         let has_ck = row.rec.checksum.is_some();
-        if item(ui, completed && has_ck && !row.rec.checksum_checking, Icon::NavDone, tr("menu.check_again"), "") {
+        if has_ck && item(ui, completed && !row.rec.checksum_checking, Icon::NavDone, tr("menu.check_again"), "") {
             self.actions.push(Action::CheckAgain(row.id));
             ui.close_menu();
         }
-        if item(ui, has_ck, Icon::Hash, tr("menu.copy_checksum"), "") {
+        if has_ck && item(ui, true, Icon::Hash, tr("menu.copy_checksum"), "") {
             self.actions.push(Action::CopyChecksum(row.id));
             ui.close_menu();
         }

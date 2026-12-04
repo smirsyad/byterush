@@ -842,14 +842,16 @@ impl SettingsDialog {
                 tr("set.tab_integration"),
                 tr("set.tab_about"),
             ];
-            widgets::segmented(ui, pal, Id::new("settings_tabs"), &tabs, &mut self.tab, ui.available_width());
+            use widgets::Icon;
+            let icons = [Icon::Gear, Icon::Gauge, Icon::CatImage, Icon::Link, Icon::Info];
+            widgets::segmented_icons(ui, pal, Id::new("settings_tabs"), &tabs, &icons, &mut self.tab, ui.available_width());
             ui.add_space(12.0);
             let tf = anim::smooth(ui.ctx(), Id::new("settings_tab_f"), self.tab as f32, 14.0);
             let dist = (tf - self.tab as f32).abs().min(1.0);
             ui.allocate_ui(vec2(ui.available_width(), 400.0), |ui| {
                 ui.set_min_height(400.0);
-                let jump_id = Id::new(("settings_scroll_to", self.tab));
-                let jump = ui.ctx().data_mut(|d| d.remove_temp::<f32>(jump_id));
+                let cue_id = Id::new(("settings_cue", self.tab));
+                let jump = widgets::take_scroll_jump(ui.ctx(), cue_id);
                 let mut area = ScrollArea::vertical()
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
                 if let Some(y) = jump {
@@ -875,66 +877,8 @@ impl SettingsDialog {
                             }
                         });
                     });
-                // More above or below: the edge fades out, a cue that the tab scrolls.
-                let view = sc.inner_rect;
-                let more_up = anim::smooth(ui.ctx(), Id::new("settings_more_up"), if sc.state.offset.y > 1.0 { 1.0 } else { 0.0 }, 12.0);
-                let more_down = anim::smooth(
-                    ui.ctx(),
-                    Id::new("settings_more_down"),
-                    if sc.state.offset.y + view.height() < sc.content_size.y - 1.0 { 1.0 } else { 0.0 },
-                    12.0,
-                );
-                let fade_edge = |top: bool, k: f32| {
-                    if k < 0.01 {
-                        return;
-                    }
-                    let h = 28.0;
-                    let band = if top {
-                        Rect::from_min_size(view.min, vec2(view.width() - 14.0, h))
-                    } else {
-                        Rect::from_min_size(pos2(view.left(), view.bottom() - h), vec2(view.width() - 14.0, h))
-                    };
-                    let solid = fade(pal.surface, k);
-                    let clear = fade(pal.surface, 0.0);
-                    let (a, b) = if top { (solid, clear) } else { (clear, solid) };
-                    let mut mesh = egui::Mesh::default();
-                    mesh.colored_vertex(band.left_top(), a);
-                    mesh.colored_vertex(band.right_top(), a);
-                    mesh.colored_vertex(band.left_bottom(), b);
-                    mesh.colored_vertex(band.right_bottom(), b);
-                    mesh.add_triangle(0, 1, 2);
-                    mesh.add_triangle(1, 3, 2);
-                    ui.painter().add(egui::Shape::mesh(mesh));
-                };
-                fade_edge(true, more_up);
-                fade_edge(false, more_down);
-                // A "more below" button: a round chevron that bobs gently; clicking it scrolls
-                // most of a page down.
-                if more_down > 0.01 {
-                    let now = ui.input(|i| i.time);
-                    let bob = if anim::enabled() { ((now * 2.4).sin() as f32) * 1.5 } else { 0.0 };
-                    let c = pos2(view.center().x - 7.0, view.bottom() - 15.0 + bob * more_down);
-                    let hit = Rect::from_center_size(c, vec2(26.0, 26.0));
-                    let r = ui.interact(hit, Id::new(("settings_more_btn", self.tab)), Sense::click());
-                    let r = widgets::named(r, tr("set.more_below"));
-                    let hover = anim::bool_anim(ui.ctx(), r.id.with("h"), r.hovered(), 16.0);
-                    let p = ui.painter();
-                    p.circle_filled(c, 11.0, fade(lerp_color(pal.surface2, pal.accent, 0.18 + 0.22 * hover), more_down));
-                    p.circle_stroke(c, 11.0, Stroke::new(1.0f32, fade(pal.border, more_down)));
-                    let col = fade(lerp_color(pal.text_dim, pal.text, hover), more_down);
-                    let k = 4.0;
-                    let st = Stroke::new(1.6f32, col);
-                    p.line_segment([pos2(c.x - k, c.y - k * 0.4), pos2(c.x, c.y + k * 0.6)], st);
-                    p.line_segment([pos2(c.x, c.y + k * 0.6), pos2(c.x + k, c.y - k * 0.4)], st);
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if r.clicked() {
-                        let y = (sc.state.offset.y + view.height() * 0.8).min(sc.content_size.y - view.height());
-                        ui.ctx().data_mut(|d| d.insert_temp(jump_id, y));
-                    }
-                    anim::request_live_frame(ui.ctx());
-                }
+                // More above or below: the edge fades and a round arrow offers the rest.
+                widgets::scroll_cue(ui, pal, cue_id, sc.inner_rect, sc.state.offset.y, sc.content_size.y, pal.surface, 14.0, false);
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {

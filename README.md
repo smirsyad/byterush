@@ -11,27 +11,27 @@ The companion browser extension (Chrome, Edge and other Chromium browsers, and F
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/main-dark.png" alt="ByteRush main window in the dark Graphite theme: three downloads running at about 8 MB/s each with their progress and time left, plus failed, paused and finished downloads. The details panel shows the selected download's live speed graph and its 8 connections on the connection map; the status bar shows the total speed, a 25 MB/s limit, free disk space and the browser integration port." width="100%"></p>
+<p align="center"><img src="docs/screenshots/main-dark.png" alt="ByteRush main window in the dark Graphite theme: three downloads running at about 7.7 MB/s each under a 23.4 MB/s limit, plus failed, paused, queued and finished downloads grouped under Today. The sidebar shows the library, categories and queues (Night downloads starts at 02:00) and a usage card; the speed graph runs behind the logo. The details panel shows the selected video's size and progress, its live speed graph with the peak, and its 8 connections on the connection map." width="100%"></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/new-download.png" alt="New download dialog: ByteRush checked the link (3.19 GB, resumable, multi-connection), offers an optional checksum field, and will sort the video into the Video folder."></td>
-    <td width="50%"><img src="docs/screenshots/context-menu.png" alt="Right-click menu on a finished download: open file, show in folder, download again, move to queue, speed limit, copy link, remove or delete with the file, and keyboard shortcuts, each with its key."></td>
+    <td width="50%"><img src="docs/screenshots/new-download.png" alt="New download dialog: ByteRush checked the link (3.19 GB, resumable, multi-connection) and offers the file name, an optional checksum, the folder, the number of connections and a queue for Add to queue."></td>
+    <td width="50%"><img src="docs/screenshots/context-menu.png" alt="Right-click menu on a finished download, each item with a drawn icon: open file, show in folder, show log, download again, move to queue, speed limit, copy link, check file again, copy checksum, remove or delete with the file in red, and keyboard shortcuts, with their keys."></td>
   </tr>
   <tr>
-    <td align="center">Links are checked before you start; files are sorted into folders by type, with an optional checksum</td>
-    <td align="center">Right-click for every action, including a speed limit per download</td>
+    <td align="center">Links are checked before you start: size, resume support, an optional checksum and the queue</td>
+    <td align="center">Right-click for every action, including a speed limit per download and checking a file again</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/usage.png" alt="Download usage page: today, this month, the monthly average and the last 12 months (132 GB), with a bar chart per month; hovering a bar shows October 2026, 15.2 GB."></td>
-    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings, General tab: notifications, offer to download copied links, resume when the connection is back, and what to do on a metered connection or on battery power. A 'Finished' notification with Open and Show in folder buttons shows in the corner."></td>
+    <td width="50%"><img src="docs/screenshots/usage.png" alt="Download usage page, last 12 months: today, this month, the monthly average and the 12-month total (180 GB), with a bar per month; hovering a bar shows September 2026, 17.3 GB."></td>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings, General tab: notifications, desktop notifications, offering to download copied links, resuming when the connection is back, retrying failed downloads and unpacking archives, each a switch with a one-line explanation; a round arrow at the bottom shows there is more below."></td>
   </tr>
   <tr>
     <td align="center">How much you downloaded, by day or by month</td>
-    <td align="center">Resumes after the network drops; slows down or pauses on metered connections and battery</td>
+    <td align="center">Resumes after the network drops and retries failed downloads; everything applies instantly</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/main-light.png" alt="Main window in the light Daylight theme: one download running at 25.2 MB/s, 88% done, its connection map nearly full across 8 parts."></td>
+    <td colspan="2"><img src="docs/screenshots/main-light.png" alt="Main window in the light Daylight theme: two downloads running at about 11 MB/s each, one finished; the details panel shows the selected ISO at 46% with its speed graph and connection map."></td>
   </tr>
   <tr>
     <td colspan="2" align="center">8 themes, light and dark; here Daylight</td>
@@ -43,7 +43,7 @@ The companion browser extension (Chrome, Edge and other Chromium browsers, and F
 The logo is a download arrow falling fast, with speed streaks, landing on a tray, on a violet → blue → cyan gradient (`#8B5CFF → #5B7CFF → #17C3F2`).
 
 - Source: [assets/icon.svg](assets/icon.svg)
-- Inside the app it is drawn as vectors ([src/ui/widgets.rs](src/ui/widgets.rs) `paint_logo`); its streaks stream downward while downloads are running.
+- Inside the app it shows the icon artwork at rest, and while downloads run it crossfades to a vector drawing ([src/ui/widgets.rs](src/ui/widgets.rs) `paint_logo`) whose streaks stream downward. A speed graph of the last 30 seconds runs behind the logo and wordmark.
 - The wordmark is "Byte" in the text colour and "Rush" in the brand gradient.
 - The default accent colour is "ByteRush" indigo (`#6270FF`).
 
@@ -85,8 +85,10 @@ cargo run --example gen_icons --features icons
 | Categories | Compressed, Documents, Music, Programs, Video, Images, Other; optionally saves each type into its own subfolder of the download folder, with folder names you can change (Settings → General) |
 | **Living with it** | |
 | The list | Sorted by date added, downloads are grouped under Today, Yesterday, Earlier this week and Older (click a heading to fold it). Finished files show Windows' own icon for them, search highlights the match, and selecting several rows brings up a bar with their total size and actions for all of them |
-| Usage page | Click the status line under the logo: how much you downloaded over the last 7 days, 30 days or 12 months. Counted on your PC only |
-| Details panel | **Info** (speed graph, sizes, connection map), **Connections** (each part's range, progress and state) and **Log** (what happened to the download: retries, throttling, checksum and scan results; unfinished downloads keep their last 50 lines across restarts). Failure notifications and the right-click menu have **Show log** |
+| Usage page | Click the line under the logo or the usage card at the bottom of the sidebar: how much you downloaded over the last 7 days, 30 days or 12 months. Counted on your PC only |
+| Details panel | Opens under the list for the selected download (`Ctrl+D` shows or hides it; drag its edge to resize), with its size and progress or finish time beside the status. **Info** (speed graph with its peak, sizes, time left or when it finished, connection map), **Connections** (each part's range, progress and state) and **Log** (what happened to the download: retries, throttling, checksum and scan results; unfinished downloads keep their last 50 lines across restarts). Long links and paths are shortened in the middle so the file name stays visible. Failure notifications and the right-click menu have **Show log** |
+| Sidebar | Library, categories and queues, each with its count (zero counts fade). Queues say what they're doing ("Running · 2 of 3", "Starts 02:00", a limit); drag downloads onto one to move them there; **+** makes a new queue. A ring around *Downloading* fills with the overall progress. Arrow keys move between items, `Enter` opens one |
+| Top bar | Add, resume / pause / remove (with nothing selected: **Resume all** and **Pause all**), the current queue by name, search with a match count ("3 of 120"), the details panel toggle, Queues (`Ctrl+Q`) and Settings |
 | Status bar | Total speed and limit (click to change; a timed limit says until when), active, queued and finished counts (click to filter the list), time left, the next scheduled queue, free disk space (click to open the folder) and the browser integration state |
 | Export and import | Settings → General: your download list, queues and settings in one file, as a backup or to move to another PC |
 | Themes | 8 themes (Graphite, Midnight, Abyss, Ember, Daylight, Paper, Frost, High contrast) plus *Follow system*, and six accent colours; switching cross-fades the whole UI. `Ctrl +` / `Ctrl −` change the interface size |
@@ -98,7 +100,7 @@ cargo run --example gen_icons --features icons
 | Updates | Settings → About tells you when a newer release is on GitHub (at start and once a day, switchable). **Update now** downloads the installer, checks it, installs it and restarts ByteRush; **Changelog** shows the release notes |
 | Compact title bar | Optional: the OS title bar is replaced by the app’s own bar with minimize/maximize/close, drag to move, double-click to maximize and resize edges |
 
-Every animation goes through [src/ui/anim.rs](src/ui/anim.rs), so **Settings → Appearance → Animation speed / Reduce motion** controls all of them.
+Motion is there to show cause and effect: dialogs grow from where you clicked, a card flies from **Download** into the new row, removed rows fly into the bin, play and pause morph into each other, a checksum result stamps in, a new top speed gets a "New best" glint, and icons react a little to hover and clicks. Every animation goes through [src/ui/anim.rs](src/ui/anim.rs), so **Settings → Appearance → Animation speed / Reduce motion** controls all of them.
 
 ## Browser extension
 
@@ -158,21 +160,22 @@ ender-store-assets.ps1`.
 
 ## Performance
 
-ByteRush is built to stay fast with a long history. Measured with a simulated 6–12 months of heavy use (10,000 and 30,000 downloads) on Windows 11:
+ByteRush is built to stay fast with a long history. Measured with a simulated 6–12 months of heavy use (10,000 and 30,000 downloads, with event logs for the unfinished ones) on Windows 11, after 0.2.8:
 
 | | 10,000 downloads | 30,000 downloads |
 |---|---|---|
-| App work per frame | 0.5–0.8 ms | 0.6–1.0 ms |
-| CPU while idle | ~0% | ~0–2% |
-| CPU with 3 active downloads (focused / background) | ~20% / ~17% of one core | ~20–25% / ~11% |
-| State file / save time | 3.0 MB / 14 ms | 9.1 MB / 45 ms |
+| Startup to window | ~0.3 s | ~0.3–1.0 s |
+| App work per frame | 0.7–1.1 ms | 0.9–1.5 ms |
+| CPU while idle (focused / minimized) | ~0–1% / 0% | ~0–1% / 0% |
+| CPU with 3 active downloads (focused / background) | ~22–25% / ~7% of one core | ~25% / ~6% |
+| State file / save time | 3.9 MB / 18 ms | 11.8 MB / 49 ms |
 
 How:
-- **Incremental rows:** the list keeps a cache of display rows and only re-reads downloads that are running or changed ([src/ui/rows.rs](src/ui/rows.rs)). Filtering, sorting and sidebar counts are recomputed only when something they depend on changes, and only on-screen rows are animated.
+- **Incremental rows:** the list keeps a cache of display rows and only re-reads downloads that are running or changed ([src/ui/rows.rs](src/ui/rows.rs)); one app-wide change counter tells it when nothing changed, so a long history costs nothing per frame. Filtering, sorting and sidebar counts are recomputed only when something they depend on changes, and only on-screen rows are animated.
 - **Frame pacing:** redraws are continuous only while something moves, capped at 60 fps when focused and 30 fps in the background. A minimized window, or one in the tray, renders nothing at all; downloads continue and the window catches up when restored (measured 0.3% CPU in the tray with a download running).
 - **Tray without busy-waiting:** “minimize to tray” minimizes the window and removes its taskbar button, rather than hiding it. eframe busy-waits at 100% CPU for redraws Windows never sends to hidden windows.
 - **Renderer:** wgpu with Vulkan when a GPU supports it, otherwise Direct3D 12 (including WARP, Windows' software renderer, on PCs and VMs without a usable GPU), and OpenGL last. Windows OpenGL drivers busy-wait for the display (measured about 100% vs 22% of a core at 120 fps), so it is only the fallback. If a renderer fails to start, ByteRush relaunches itself with the next one. On laptops with two graphics chips it asks for the integrated one, so the dedicated GPU can stay asleep.
-- **Memory:** about 190 MB with the window open (Task Manager) and about 2 MB when minimized or in the tray, where its idle memory is handed back to Windows. Fonts are read from disk as needed instead of copied into memory.
+- **Memory:** about 200 MB with the window open (Task Manager; about 260 MB with 30,000 downloads) and 2–20 MB when minimized or in the tray, where its idle memory is handed back to Windows. Fonts are read from disk as needed instead of copied into memory.
 - **Disk writes:** each connection buffers up to 256 KB and flushes at least every 150 ms, off the async threads, so many fast connections don't turn into thousands of tiny writes.
 - **Saving:** finished downloads drop their per-connection part map, the state file is compact JSON, and saves run off the async threads. Progress of running downloads is saved every 15 s so a crash loses little.
 
@@ -201,8 +204,9 @@ Chinese and Japanese use Windows’ own fonts (Microsoft YaHei, Yu Gothic) as fa
 - **Selection**: click, `Ctrl`+click, `Shift`+click, `Ctrl+A`; arrow keys, `Home`, `End`, `PgUp`, `PgDn` move, `Shift` + arrows extend
 - **Enter** or **double-click** opens a finished file (or pauses and resumes one in progress), **Space** pauses or resumes the selection, **Ctrl+C** copies its links
 - **Delete** removes the selection from the list (files stay), **Shift+Delete** deletes the files too
-- **Ctrl+,** opens Settings; **Ctrl +**, **Ctrl −**, **Ctrl 0** change the interface size
-- **Right-click** a row for open, show in folder, resume, pause, refresh link, download again, move to queue, speed limit, copy link and delete
+- **Ctrl+D** shows or hides the details panel, **Ctrl+Q** opens Queues, **Ctrl+,** opens Settings; **Ctrl +**, **Ctrl −**, **Ctrl 0** change the interface size
+- **Drag** rows onto a queue in the sidebar to move them there; a finished file dragged out of the window goes to Explorer or another app
+- **Right-click** a row for open, show in folder, show log, resume, pause, refresh link, download again, move to queue, speed limit, copy link, check file again, copy checksum and delete
 - **F1** (or `?`) lists every shortcut
 
 From the command line, or from scripts:

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.9 (2026-12-04)
+
+- Opening the details panel no longer hides the selected download: the list now scrolls with the panel as it slides up (or as you drag its edge higher), so the row stays in view.
+
+- Details panel, tidied: Info, Connections and Log now head the area they switch; a line beside the status says the size and when it finished (or how far it has got); finished files show their own icon, the time they finished and were added, and a short summary where the empty speed graph was; the graph's number is labelled as the peak; long links and paths are shortened in the middle so the file name stays visible (hover for the full text); Copy link is a proper button; empty Connections and Log tabs say so in the middle, with an icon; and the Connections list shows when there are more parts below.
+
+- Faster with a long history: the download list no longer checks every download on every frame to find what changed. With 30,000 downloads, the app's work per frame drops from 1.5–2.7 ms to 0.9–1.5 ms, and CPU in the background while downloading from about 10% to 6% of a core.
+
+- A download you add scrolls into view: if the list was scrolled away from where it lands, it now comes to the new row (unless the current filter or search hides it).
+- Errors in plain words: "The file isn't on the server any more (404)", "The server refused it; the link may have expired (403)", "Couldn't reach the server" and so on, in the list, the details panel and notifications. The server's own message is still in the Log tab and on hover, and a refused or missing file offers **Refresh link…** in the details panel.
+- A download waiting in a scheduled queue says when it starts ("Starts 02:00") instead of "Ready".
+- The right-click menu leaves out what can never apply: no Resume or Refresh link on a finished file, no checksum items when there's no checksum. Items that will apply later (Open file while downloading) still show greyed out.
+- Settings tabs have icons, drawn like the sidebar's.
+- Details panel: the "more below" arrow sits at the right edge of the Connections list instead of over the Progress column, the Log tab gets the same arrow when you've scrolled up, and a finished download shows how many connections it used ("8") rather than "8 max".
+
 ## 0.2.8 (2026-12-04)
 
 - The logo is smooth at every size: at rest it's the app icon's artwork scaled down with a proper filter (the drawn version had stepped edges, most visibly on the arrow), and it hands over to the animated drawing while downloading.
