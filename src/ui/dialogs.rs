@@ -97,8 +97,31 @@ fn d_last_click(ctx: &Context) -> Option<(egui::Pos2, f64)> {
 
 /// A field's heading; returns it so the field can point to it as its label.
 fn field_label(ui: &mut Ui, pal: &Palette, text: &str) -> Response {
+    // The same style as a toggle row's title, so every setting is headed alike.
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(12.0).color(pal.text_dim))
+    let r = ui.label(RichText::new(text).color(pal.text));
+    ui.add_space(2.0);
+    r
+}
+
+/// A speed limit in KB/s for a DragValue: whole megabytes read as MB/s ("5 MB/s"), and the
+/// parser takes "5 MB/s", "5mb", "512 KB/s" or a bare number of KB/s.
+fn kbps_text(v: f64) -> String {
+    if v >= 1024.0 && (v as u64) % 1024 == 0 {
+        format!("{} MB/s", v as u64 / 1024)
+    } else {
+        format!("{v:.0} KB/s")
+    }
+}
+
+fn kbps_parse(t: &str) -> Option<f64> {
+    let t = t.trim().to_ascii_lowercase().replace(' ', "");
+    let t = t.trim_end_matches("/s").trim_end_matches("ps");
+    if let Some(n) = t.strip_suffix("mb").or_else(|| t.strip_suffix('m')) {
+        return n.parse::<f64>().ok().map(|v| (v * 1024.0).round());
+    }
+    let n = t.strip_suffix("kb").or_else(|| t.strip_suffix('k')).unwrap_or(t);
+    n.parse::<f64>().ok()
 }
 
 fn help(ui: &mut Ui, pal: &Palette, text: &str) {
@@ -114,7 +137,27 @@ fn about(ui: &mut Ui, pal: &Palette, s: &mut Settings, engine: &Engine, changelo
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let (_, logo) = ui.allocate_space(vec2(52.0, 52.0));
-        widgets::paint_logo(ui.painter(), logo, ui.input(|i| i.time), 0.0);
+        // Easter egg: three quick clicks on the logo and it streams as if downloading, for 7 s.
+        let now = ui.input(|i| i.time);
+        let id = Id::new("about_logo_egg");
+        if ui.interact(logo, id, Sense::click()).clicked() {
+            let (count, last) = ui.ctx().data(|d| d.get_temp::<(u32, f64)>(id.with("clicks"))).unwrap_or((0, f64::NEG_INFINITY));
+            let count = if now - last < 0.6 { count + 1 } else { 1 };
+            ui.ctx().data_mut(|d| d.insert_temp(id.with("clicks"), (count, now)));
+            if count >= 3 {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(id.with("until"), now + 7.0);
+                    d.insert_temp(id.with("clicks"), (0u32, now));
+                });
+            }
+        }
+        let until = ui.ctx().data(|d| d.get_temp::<f64>(id.with("until"))).unwrap_or(f64::NEG_INFINITY);
+        // Eases in and out of the streaming, like the top bar's logo when downloads start and stop.
+        let activity = anim::bool_anim(ui.ctx(), id.with("act"), now < until, 4.0);
+        if activity > 0.001 || now < until {
+            ui.ctx().request_repaint();
+        }
+        widgets::paint_logo(ui.painter(), logo, now, activity);
         ui.add_space(8.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -242,7 +285,6 @@ fn toggle_row(ui: &mut Ui, pal: &Palette, title: &str, sub: &str, value: &mut bo
             ui.label(RichText::new(sub).size(12.0).color(pal.text_dim));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(12.0); // clear of the scroll bar
             let r = widgets::toggle(ui, pal, value);
             let on = *value;
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, title));
@@ -304,6 +346,8 @@ pub enum AddResult {
 pub struct AddDialog {
     pub open: bool,
     pub visible: bool,
+    /// The button that added the download(s), on screen: the new rows fly out of it.
+    pub launched_from: Option<Rect>,
     urls: String,
     name: String,
     name_edited: bool,
@@ -383,6 +427,7 @@ impl AddDialog {
             checksum_cleared: false,
             overwrite: s.replace_existing,
             page_checksums: std::collections::HashMap::new(),
+            launched_from: None,
         }
     }
 
@@ -501,14 +546,50 @@ impl AddDialog {
         let mut result = AddResult::None;
         let open = self.open;
         let out = modal(ctx, pal, Id::new("add_dialog"), open, 540.0, tr("add.title"), |ui| {
+            // The fields scroll when the window is too short for all of them; the buttons below
+            // stay in view.
+            let body_max = (ui.ctx().screen_rect().height() - 230.0).max(160.0);
+            ScrollArea::vertical().id_salt("add_body").max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
             let lbl_add_links = field_label(ui, pal, tr("add.links"));
-            let resp = ui.add(
-                TextEdit::multiline(&mut self.urls)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("https://example.com/file.zip")
-                    .margin(Margin::symmetric(10, 8)),
-            );
+            // One link per line, never wrapped: a long one runs past the edge (scroll sideways,
+            // like an address bar) instead of making the dialog taller. At most 4 lines show.
+            let links_id = Id::new("add_links");
+            let focused = ui.memory(|m| m.has_focus(links_id));
+            let vis = ui.visuals().clone();
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let row_h = ui.fonts(|f| f.row_height(&font));
+            let text_col = vis.text_color();
+            let stroke = if focused { vis.selection.stroke } else { vis.widgets.inactive.bg_stroke };
+            let resp = Frame::default()
+                .fill(vis.extreme_bg_color)
+                .stroke(stroke)
+                .corner_radius(vis.widgets.inactive.corner_radius)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::both()
+                        .id_salt("add_links_scroll")
+                        .max_height(row_h * 4.0 + 2.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let mut layouter = |ui: &Ui, text: &str, _wrap: f32| {
+                                let job = egui::text::LayoutJob::simple(text.to_owned(), font.clone(), text_col, f32::INFINITY);
+                                ui.fonts(|f| f.layout_job(job))
+                            };
+                            ui.add(
+                                TextEdit::multiline(&mut self.urls)
+                                    .id(links_id)
+                                    .frame(false)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(Margin::ZERO)
+                                    .hint_text("https://example.com/file.zip")
+                                    .layouter(&mut layouter),
+                            )
+                        })
+                        .inner
+                })
+                .inner;
             let resp = widgets::named(resp, tr("add.links")).labelled_by(lbl_add_links.id);
             if !self.focused {
                 resp.request_focus();
@@ -608,16 +689,21 @@ impl AddDialog {
                     }
                 });
             }
+            });
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let checksum_ok = urls.len() != 1 || self.checksum.trim().is_empty() || util::parse_checksum(&self.checksum).is_some();
                     let can = !urls.is_empty() && !self.dir.trim().is_empty() && checksum_ok;
                     let submit = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
-                    if widgets::button(ui, pal, &format!("⬇  {}", tr("add.download")), Kind::Primary, can).clicked() || (submit && can) {
+                    let dl = widgets::icon_text_button(ui, pal, widgets::Icon::NavDown, tr("add.download"), Kind::Primary, can);
+                    if dl.clicked() || (submit && can) {
+                        self.launched_from = Some(dl.rect);
                         result = self.build(&urls, true, &probe, &lookup);
                     }
-                    if widgets::button(ui, pal, tr("add.to_queue"), Kind::Secondary, can).clicked() {
+                    let q = widgets::button(ui, pal, tr("add.to_queue"), Kind::Secondary, can);
+                    if q.clicked() {
+                        self.launched_from = Some(q.rect);
                         result = self.build(&urls, false, &probe, &lookup);
                     }
                     if widgets::button(ui, pal, tr("add.cancel"), Kind::Ghost, true).clicked() {
@@ -762,7 +848,14 @@ impl SettingsDialog {
             let dist = (tf - self.tab as f32).abs().min(1.0);
             ui.allocate_ui(vec2(ui.available_width(), 400.0), |ui| {
                 ui.set_min_height(400.0);
-                ScrollArea::vertical()
+                let jump_id = Id::new(("settings_scroll_to", self.tab));
+                let jump = ui.ctx().data_mut(|d| d.remove_temp::<f32>(jump_id));
+                let mut area = ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+                if let Some(y) = jump {
+                    area = area.vertical_scroll_offset(y);
+                }
+                let sc = area
                     .drag_to_scroll(false)
                     .id_salt(("settings_scroll", self.tab))
                     .max_height(400.0)
@@ -770,14 +863,78 @@ impl SettingsDialog {
                     .show(ui, |ui| {
                         ui.multiply_opacity(1.0 - dist);
                         ui.add_space(dist * 14.0);
-                        match self.tab {
-                            0 => self.general(ui, pal, engine),
-                            1 => self.network(ui, pal),
-                            2 => self.appearance(ui, pal),
-                            3 => self.integration(ui, pal, engine),
-                            _ => about(ui, pal, &mut self.s, engine, &mut self.changelog),
-                        }
+                        // Every row ends 14 px short of the edge: room for the scroll bar,
+                        // and one right edge for toggles, buttons and fields alike.
+                        egui::Frame::NONE.inner_margin(Margin { right: 14, ..Default::default() }).show(ui, |ui| {
+                            match self.tab {
+                                0 => self.general(ui, pal, engine),
+                                1 => self.network(ui, pal),
+                                2 => self.appearance(ui, pal),
+                                3 => self.integration(ui, pal, engine),
+                                _ => about(ui, pal, &mut self.s, engine, &mut self.changelog),
+                            }
+                        });
                     });
+                // More above or below: the edge fades out, a cue that the tab scrolls.
+                let view = sc.inner_rect;
+                let more_up = anim::smooth(ui.ctx(), Id::new("settings_more_up"), if sc.state.offset.y > 1.0 { 1.0 } else { 0.0 }, 12.0);
+                let more_down = anim::smooth(
+                    ui.ctx(),
+                    Id::new("settings_more_down"),
+                    if sc.state.offset.y + view.height() < sc.content_size.y - 1.0 { 1.0 } else { 0.0 },
+                    12.0,
+                );
+                let fade_edge = |top: bool, k: f32| {
+                    if k < 0.01 {
+                        return;
+                    }
+                    let h = 28.0;
+                    let band = if top {
+                        Rect::from_min_size(view.min, vec2(view.width() - 14.0, h))
+                    } else {
+                        Rect::from_min_size(pos2(view.left(), view.bottom() - h), vec2(view.width() - 14.0, h))
+                    };
+                    let solid = fade(pal.surface, k);
+                    let clear = fade(pal.surface, 0.0);
+                    let (a, b) = if top { (solid, clear) } else { (clear, solid) };
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(band.left_top(), a);
+                    mesh.colored_vertex(band.right_top(), a);
+                    mesh.colored_vertex(band.left_bottom(), b);
+                    mesh.colored_vertex(band.right_bottom(), b);
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(1, 3, 2);
+                    ui.painter().add(egui::Shape::mesh(mesh));
+                };
+                fade_edge(true, more_up);
+                fade_edge(false, more_down);
+                // A "more below" button: a round chevron that bobs gently; clicking it scrolls
+                // most of a page down.
+                if more_down > 0.01 {
+                    let now = ui.input(|i| i.time);
+                    let bob = if anim::enabled() { ((now * 2.4).sin() as f32) * 1.5 } else { 0.0 };
+                    let c = pos2(view.center().x - 7.0, view.bottom() - 15.0 + bob * more_down);
+                    let hit = Rect::from_center_size(c, vec2(26.0, 26.0));
+                    let r = ui.interact(hit, Id::new(("settings_more_btn", self.tab)), Sense::click());
+                    let r = widgets::named(r, tr("set.more_below"));
+                    let hover = anim::bool_anim(ui.ctx(), r.id.with("h"), r.hovered(), 16.0);
+                    let p = ui.painter();
+                    p.circle_filled(c, 11.0, fade(lerp_color(pal.surface2, pal.accent, 0.18 + 0.22 * hover), more_down));
+                    p.circle_stroke(c, 11.0, Stroke::new(1.0f32, fade(pal.border, more_down)));
+                    let col = fade(lerp_color(pal.text_dim, pal.text, hover), more_down);
+                    let k = 4.0;
+                    let st = Stroke::new(1.6f32, col);
+                    p.line_segment([pos2(c.x - k, c.y - k * 0.4), pos2(c.x, c.y + k * 0.6)], st);
+                    p.line_segment([pos2(c.x, c.y + k * 0.6), pos2(c.x + k, c.y - k * 0.4)], st);
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        let y = (sc.state.offset.y + view.height() * 0.8).min(sc.content_size.y - view.height());
+                        ui.ctx().data_mut(|d| d.insert_temp(jump_id, y));
+                    }
+                    anim::request_live_frame(ui.ctx());
+                }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -811,7 +968,7 @@ impl SettingsDialog {
         let actions = [CloseAction::Ask, CloseAction::Tray, CloseAction::Quit];
         let mut idx = actions.iter().position(|a| *a == self.s.close_action).unwrap_or(0);
         let labels = [tr("set.close_ask"), tr("set.close_tray"), tr("set.close_quit")];
-        if widgets::segmented(ui, pal, Id::new("close_action"), &labels, &mut idx, ui.available_width().min(460.0)) {
+        if widgets::segmented(ui, pal, Id::new("close_action"), &labels, &mut idx, ui.available_width()) {
             self.s.close_action = actions[idx];
         }
         if cfg!(windows) {
@@ -888,7 +1045,7 @@ impl SettingsDialog {
         let days = [0u32, 1, 7, 30];
         let mut idx = days.iter().position(|d| *d == self.s.auto_clear_days).unwrap_or(0);
         let labels = [tr("set.auto_never"), tr("set.auto_1"), tr("set.auto_7"), tr("set.auto_30")];
-        if widgets::segmented(ui, pal, Id::new("auto_clear"), &labels, &mut idx, ui.available_width().min(460.0)) {
+        if widgets::segmented(ui, pal, Id::new("auto_clear"), &labels, &mut idx, ui.available_width()) {
             self.s.auto_clear_days = days[idx];
         }
         help(ui, pal, tr("set.auto_clear_help"));
@@ -919,7 +1076,7 @@ impl SettingsDialog {
             ui.add_space(8.0);
             field_label(ui, pal, title);
             let mut idx = actions.iter().position(|a| a == value).unwrap_or(0);
-            if widgets::segmented(ui, pal, Id::new(id), &labels, &mut idx, ui.available_width().min(460.0)) {
+            if widgets::segmented(ui, pal, Id::new(id), &labels, &mut idx, ui.available_width()) {
                 *value = actions[idx];
             }
         }
@@ -927,7 +1084,7 @@ impl SettingsDialog {
         ui.add_space(8.0);
         field_label(ui, pal, tr("set.existing"));
         let mut idx = usize::from(self.s.replace_existing);
-        if widgets::segmented(ui, pal, Id::new("set_existing"), &[tr("existing.rename"), tr("existing.replace")], &mut idx, ui.available_width().min(460.0)) {
+        if widgets::segmented(ui, pal, Id::new("set_existing"), &[tr("existing.rename"), tr("existing.replace")], &mut idx, ui.available_width()) {
             self.s.replace_existing = idx == 1;
         }
         ui.add_space(6.0);
@@ -980,7 +1137,8 @@ impl SettingsDialog {
                         egui::DragValue::new(&mut self.s.speed_limit_kbps)
                             .range(16..=10_000_000)
                             .speed(16.0)
-                            .suffix(" KB/s"),
+                            .custom_formatter(|v, _| kbps_text(v))
+                            .custom_parser(kbps_parse),
                     );
                     widgets::named(r, tr("set.max_speed"));
                     for (label, v) in [("512 KB/s", 512), ("2 MB/s", 2048), ("10 MB/s", 10240)] {
@@ -1010,7 +1168,7 @@ impl SettingsDialog {
                     time_edit(ui, &mut t.to_h, &mut t.to_m, tr("set.timed_to"));
                     ui.add_space(12.0);
                     ui.label(RichText::new(tr("set.max_speed")).color(pal.text_dim));
-                    let r = ui.add(egui::DragValue::new(&mut t.kbps).range(16..=10_000_000).speed(16.0).suffix(" KB/s"));
+                    let r = ui.add(egui::DragValue::new(&mut t.kbps).range(16..=10_000_000).speed(16.0).custom_formatter(|v, _| kbps_text(v)).custom_parser(kbps_parse));
                     widgets::named(r, tr("set.max_speed"));
                 });
                 ui.add_space(4.0);
@@ -1285,7 +1443,7 @@ impl QueueDialog {
                         }
                     }
                     ui.add_space(6.0);
-                    if widgets::button(ui, pal, &format!("+  {}", tr("q.new")), Kind::Secondary, true).clicked() {
+                    if widgets::icon_text_button(ui, pal, widgets::Icon::Plus, tr("q.new"), Kind::Secondary, true).clicked() {
                         let n = queues.len() + 1;
                         self.selected = engine.add_queue(&trf("q.new_name", &[("n", &n)]));
                         self.edit = None;
@@ -1323,8 +1481,8 @@ impl QueueDialog {
                             egui::DragValue::new(&mut kbps)
                                 .range(0..=10_000_000)
                                 .speed(16.0)
-                                .custom_formatter(|v, _| if v < 1.0 { "—".into() } else { format!("{v:.0} KB/s") })
-                                .custom_parser(|t| t.trim().trim_end_matches("KB/s").trim().parse::<f64>().ok().or(Some(0.0))),
+                                .custom_formatter(|v, _| if v < 1.0 { "—".into() } else { kbps_text(v) })
+                                .custom_parser(|t| kbps_parse(t).or(Some(0.0))),
                         );
                         let r = widgets::named(r, tr("q.limit"));
                         if r.changed() {
@@ -1366,10 +1524,10 @@ impl QueueDialog {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if active {
-                            if widgets::button(ui, pal, &format!("⏹  {}", tr("q.stop")), Kind::Secondary, true).clicked() {
+                            if widgets::icon_text_button(ui, pal, widgets::Icon::QueueStop, tr("q.stop"), Kind::Secondary, true).clicked() {
                                 engine.stop_queue(edit.id);
                             }
-                        } else if widgets::button(ui, pal, &format!("⏩  {}", tr("q.start")), Kind::Primary, true).clicked() {
+                        } else if widgets::icon_text_button(ui, pal, widgets::Icon::QueuePlay, tr("q.start"), Kind::Primary, true).clicked() {
                             engine.start_queue(edit.id);
                         }
                         let deletable = edit.id != MAIN_QUEUE;

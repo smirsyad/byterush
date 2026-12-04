@@ -143,21 +143,21 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(btn_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if row.running {
-                if widgets::button(ui, pal, &format!("⏸  {}", tr("det.pause")), Kind::Secondary, true).clicked() {
+                if widgets::icon_text_button(ui, pal, Icon::Pause, tr("det.pause"), Kind::Secondary, true).clicked() {
                     self.actions.push(Action::Pause(vec![row.id]));
                 }
             } else if !completed {
                 let label = tr(if row.is_failed() { "det.retry" } else { "det.resume" });
-                if widgets::button(ui, pal, &format!("▶  {label}"), Kind::Primary, true).clicked() {
+                if widgets::icon_text_button(ui, pal, Icon::Play, label, Kind::Primary, true).clicked() {
                     self.actions.push(Action::Start(vec![row.id]));
                 }
             } else if widgets::button(ui, pal, tr("det.open"), Kind::Primary, true).clicked() {
                 self.actions.push(Action::OpenFile(row.id));
             }
-            if widgets::button(ui, pal, &format!("📁  {}", tr("det.folder")), Kind::Secondary, true).clicked() {
+            if widgets::icon_text_button(ui, pal, Icon::Folder, tr("det.folder"), Kind::Secondary, true).clicked() {
                 self.actions.push(Action::OpenFolder(row.id));
             }
-            if widgets::button(ui, pal, &format!("🔗  {}", tr("det.copy")), Kind::Ghost, true).clicked() {
+            if widgets::icon_text_button(ui, pal, Icon::Link, tr("det.copy"), Kind::Ghost, true).clicked() {
                 self.actions.push(Action::CopyLink(vec![row.id]));
             }
         });

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.8 (2026-12-04)
+
+- The logo is smooth at every size: at rest it's the app icon's artwork scaled down with a proper filter (the drawn version had stepped edges, most visibly on the arrow), and it hands over to the animated drawing while downloading.
+- **From the dialog to the list in one motion**: clicking Download or Add to queue sends a small card with the file's icon and name from the button to the new download's place in the list, and the row slides in as it lands (up to six, one after another, for several links). Reduce motion turns it off.
+- New download: a long link no longer makes the dialog taller until its buttons drop off the bottom of the window. Each link stays on one line (scroll sideways to see the rest), the field shows up to four links, and in a short window the fields scroll while Cancel, Add to queue and Download stay in view.
+
+- Icons and text line up across the app: labels are centred on their letters' visible height rather than the font's box, which sat them a pixel or two low beside icons in the sidebar, buttons, menus and the status bar.
+- The right-click menu and the details panel's buttons use drawn icons in place of emoji, which sat high and didn't all fit their actions ("Show log" had a tag, "Copy link" a pencil). Delete with file has a bin in red.
+- Icons react to the pointer: a small gesture on hover (the chain links part, the pencil tilts, the keyboard's keys press in turn), and a slight press and spring-back when clicked, on buttons, menu items and sidebar items. Reduce motion turns it off.
+- The speed graph is back behind the logo and wordmark, across the whole brand area, and smoother: a curve rather than straight segments, in the brand's colours, fading in from the logo, kept low enough that the text stays clear, with a small dot at its live end.
+- Lighter while downloading on high-refresh monitors: the window is meant to redraw at most 60 times a second for live progress, but the status bar's speed readout (whenever its width changed with the digits) and a toast's countdown bar kept it at the display's full rate, 90 to 120 frames a second on a 120 Hz screen. Both now follow the 60 fps pace; a toast still slides in and out at full smoothness.
+- Browser extension: no more "Cannot create item with duplicate id" errors on the extensions page in some Chromium browsers (seen in Helium), where the right-click menu could be set up twice at once.
+- Settings, tidied: every setting is headed in one style, toggles, buttons and fields share one right edge, the choice controls span the full width, and speed limits read "5 MB/s" rather than "5120 KB/s" (typing "5 MB" works too).
+- Settings shows when a tab has more below: the edge fades out and a small round arrow appears at the bottom; click it to scroll down a page. The top edge fades once you've scrolled.
+
 ## 0.2.7 (2026-12-04)
 
 **Top bar**

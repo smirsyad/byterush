@@ -134,7 +134,14 @@ impl Toasts {
         if self.list.is_empty() {
             return;
         }
-        super::anim::request_frame(ctx);
+        // Sliding in or out runs at the display's refresh rate; the countdown bar in between
+        // only needs live pacing (60 fps), not 120+ for the toast's whole life.
+        let moving = self.list.iter().any(|t| t.dismissed.is_some() || anim::progress(now, t.born, 0.5) < 1.0);
+        if moving {
+            anim::request_frame(ctx);
+        } else {
+            anim::request_live_frame(ctx);
+        }
 
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("toasts")));
         let screen = ctx.screen_rect();

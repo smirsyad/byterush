@@ -47,9 +47,37 @@ pub fn paint_text(
         overflow_character: Some('…'),
     };
     let galley = painter.layout_job(job);
+    let pos = pos + vec2(0.0, if align.y() == egui::Align::Center { text_center_dy(painter.ctx(), size) } else { 0.0 });
     let rect = align.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, color);
     rect
+}
+
+/// How far to move text that is centred on a line (`Align::Center` vertically) so its letters,
+/// not its line box, sit on that line: the line box includes room for descenders below and
+/// accents above, which leaves the letters a pixel or so low beside an icon. Measured from the
+/// font's own "H" at `size`, cached per size.
+pub fn text_center_dy(ctx: &egui::Context, size: f32) -> f32 {
+    let key = Id::new("text_center_dy");
+    let k = (size * 10.0).round() as u32;
+    if let Some(v) = ctx.data(|d| d.get_temp::<std::collections::HashMap<u32, f32>>(key)).and_then(|m| m.get(&k).copied()) {
+        return v;
+    }
+    let galley = ctx.fonts(|f| f.layout_no_wrap("H".into(), FontId::proportional(size), Color32::WHITE));
+    let v = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .map(|g| {
+            let top = g.pos.y + g.uv_rect.offset.y;
+            let cap_center = top + g.uv_rect.size.y / 2.0;
+            (galley.size().y / 2.0 - cap_center).clamp(-3.0, 3.0)
+        })
+        .unwrap_or(0.0);
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<u32, f32>>(key).insert(k, v);
+    });
+    v
 }
 
 /// Names a widget for screen readers (a text field or number box whose visible label sits
@@ -82,6 +110,29 @@ pub fn a11y_label(ui: &Ui, rect: Rect, id: Id, text: impl Into<String>) {
     let text = text.into();
     ui.interact(rect, id, Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+}
+
+/// An icon's reaction to the pointer: smaller while pressed, a short overshoot just after a
+/// click. Returns the factor for its size (1 at rest).
+pub fn press_pop(ctx: &egui::Context, resp: &Response) -> f32 {
+    let id = resp.id.with("pop");
+    let now = ctx.input(|i| i.time);
+    if resp.clicked() {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    let press = anim::bool_anim(ctx, id.with("press"), resp.is_pointer_button_down_on(), 30.0);
+    let at = ctx.data(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY);
+    let t = anim::progress(now, at, 0.32);
+    let pop = if t < 1.0 {
+        ctx.request_repaint();
+        (t * std::f32::consts::PI).sin() * (1.0 - t)
+    } else {
+        0.0
+    };
+    if !anim::enabled() {
+        return 1.0;
+    }
+    1.0 - 0.12 * press + 0.28 * pop
 }
 
 /// A result mark appearing: 0 when it just appeared, 1 once settled (and always 1 for a mark
@@ -145,6 +196,7 @@ pub fn paint_text_marked(
     job.append(&text[b..], 0.0, plain);
     job.wrap = TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = painter.layout_job(job);
+    let pos = pos + vec2(0.0, if align.y() == egui::Align::Center { text_center_dy(painter.ctx(), size) } else { 0.0 });
     let rect = align.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, color);
     rect
@@ -182,13 +234,24 @@ pub fn focus_ring(painter: &Painter, rect: Rect, radius: f32, pal: &Palette) {
 }
 
 pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool) -> Response {
+    button_with(ui, pal, None, text, kind, enabled)
+}
+
+/// A button with a drawn icon before its text (instead of an emoji, which sits off the text's
+/// line and differs from font to font).
+pub fn icon_text_button(ui: &mut Ui, pal: &Palette, icon: Icon, text: &str, kind: Kind, enabled: bool) -> Response {
+    button_with(ui, pal, Some(icon), text, kind, enabled)
+}
+
+fn button_with(ui: &mut Ui, pal: &Palette, icon: Option<Icon>, text: &str, kind: Kind, enabled: bool) -> Response {
     let font = FontId::proportional(14.0);
     let width = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), pal.text)
         .size()
         .x;
-    let size = vec2(width + 30.0, 34.0);
+    const ICON_W: f32 = 22.0;
+    let size = vec2(width + 30.0 + if icon.is_some() { ICON_W } else { 0.0 }, 34.0);
     let (rect, resp) =
         ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     // Screen readers (Narrator, NVDA) get the button's name.
@@ -236,12 +299,41 @@ pub fn button(ui: &mut Ui, pal: &Palette, text: &str, kind: Kind, enabled: bool)
             StrokeKind::Inside,
         );
     }
-    painter.text(r.center(), Align2::CENTER_CENTER, text, font, fade(txt, alpha));
+    let col = fade(txt, alpha);
+    let text_c = r.center() + vec2(if icon.is_some() { ICON_W / 2.0 } else { 0.0 }, text_center_dy(ui.ctx(), 14.0));
+    if let Some(icon) = icon {
+        let ic = pos2(text_c.x - width / 2.0 - ICON_W / 2.0 - 1.0, r.center().y);
+        paint_icon_anim(painter, ic, 14.0 * press_pop(ui.ctx(), &resp), icon, col, hover, 0.0);
+    }
+    painter.text(text_c, Align2::CENTER_CENTER, text, font, col);
     if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         resp
     }
+}
+
+/// The left space a menu item leaves for its drawn icon, in spaces of the menu font.
+pub fn menu_icon_pad(ui: &Ui) -> String {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let sp = ui.fonts(|f| f.glyph_width(&font, ' ')).max(1.0);
+    " ".repeat((24.0 / sp).ceil() as usize)
+}
+
+/// Draws a menu item's icon in the room `menu_icon_pad` left, centred on its text line.
+pub fn menu_icon(ui: &Ui, resp: &Response, icon: Icon, col: Option<Color32>) {
+    let pad = ui.spacing().button_padding.x;
+    let v = ui.visuals();
+    let col = col.unwrap_or(if !resp.enabled() {
+        v.weak_text_color()
+    } else if resp.hovered() || resp.has_focus() {
+        v.widgets.hovered.fg_stroke.color
+    } else {
+        v.widgets.inactive.fg_stroke.color
+    });
+    let hover = anim::bool_anim(ui.ctx(), resp.id.with("icon_h"), resp.enabled() && (resp.hovered() || resp.has_focus()), 16.0);
+    let size = 13.0 * press_pop(ui.ctx(), resp);
+    paint_icon_anim(ui.painter(), pos2(resp.rect.left() + pad + 8.0, resp.rect.center().y), size, icon, col, hover, 0.0);
 }
 
 /// Animated on/off switch.
@@ -713,6 +805,50 @@ pub fn paint_logo(painter: &Painter, rect: Rect, time: f64, activity: f32) {
 
 /// `paint_logo` with an optional Cycle Rush tint.
 pub fn paint_logo_tinted(painter: &Painter, rect: Rect, time: f64, activity: f32, tint: Option<RushTint>) {
+    // At rest, the logo is the app icon's artwork, scaled down with a proper filter to the exact
+    // pixel size: shapes drawn this small get stepped diagonals (the arrowhead most of all).
+    // While it animates, or takes a Cycle Rush tint, it's drawn as shapes, and the two
+    // cross-fade as the animation starts and stops.
+    let activity = if anim::enabled() { activity.clamp(0.0, 1.0) } else { 0.0 };
+    let still = if tint.is_some() { 0.0 } else { 1.0 - activity };
+    if still >= 0.999 {
+        if let Some(tex) = logo_texture(painter.ctx(), rect.width()) {
+            let ppp = painter.ctx().pixels_per_point();
+            let snapped = Rect::from_min_size((rect.min.to_vec2() * ppp).round().to_pos2() / ppp, rect.size());
+            painter.image(tex, snapped, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            return;
+        }
+    }
+    paint_logo_shapes(painter, rect, time, activity, tint);
+    if still > 0.001 {
+        if let Some(tex) = logo_texture(painter.ctx(), rect.width()) {
+            painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(still));
+        }
+    }
+}
+
+/// The app icon's artwork as a texture of `size` points (exact pixels at the current scale),
+/// made once per size with a Lanczos filter from the 256 px icon.
+fn logo_texture(ctx: &egui::Context, size: f32) -> Option<egui::TextureId> {
+    let px = (size * ctx.pixels_per_point()).round().clamp(8.0, 512.0) as u32;
+    let key = Id::new("logo_textures");
+    if let Some(t) = ctx.data(|d| d.get_temp::<std::collections::HashMap<u32, egui::TextureHandle>>(key)).and_then(|m| m.get(&px).map(|t| t.id())) {
+        return Some(t);
+    }
+    let img = image::load_from_memory(include_bytes!("../../assets/icon-256.png")).ok()?.into_rgba8();
+    let small = image::imageops::resize(&img, px, px, image::imageops::FilterType::Lanczos3);
+    let color = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], small.as_raw());
+    let tex = ctx.load_texture(format!("logo-{px}"), color, egui::TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<std::collections::HashMap<u32, egui::TextureHandle>>(key);
+        m.insert(px, tex);
+    });
+    Some(id)
+}
+
+/// The logo drawn as shapes (animated: streaks run and the arrow bobs with `activity`).
+fn paint_logo_shapes(painter: &Painter, rect: Rect, time: f64, activity: f32, tint: Option<RushTint>) {
     let gradient = |x: f32, y: f32| match tint {
         Some(t) => t.color_at(brand_t(x, y)),
         None => brand_gradient(x, y),
@@ -752,7 +888,6 @@ pub fn paint_logo_tinted(painter: &Painter, rect: Rect, time: f64, activity: f32
     painter.add(Shape::mesh(grad));
     painter.add(Shape::mesh(shine));
 
-    let activity = if anim::enabled() { activity.clamp(0.0, 1.0) } else { 0.0 };
     let clip = painter.with_clip_rect(body.shrink(6.0 * s).intersect(painter.clip_rect()));
     let streaks = [
         (132.0, 98.0, 34.0, 132.0, 0.45),
@@ -829,6 +964,14 @@ pub enum Icon {
     ClearList,
     /// Play that folds into pause: `on` (0..1) is how far (0 play, 1 pause).
     PlayPause,
+    // Menus and buttons.
+    Link,
+    Edit,
+    Refresh,
+    Gauge,
+    Hash,
+    Keyboard,
+    Plus,
     // Sidebar: library views, categories, queues.
     NavAll,
     NavDown,
@@ -970,6 +1113,90 @@ pub fn paint_icon_anim(p: &Painter, c: Pos2, size: f32, icon: Icon, col: Color32
             let s = if icon == Icon::Close { thin } else { line };
             p.line_segment([rot(-0.5, -0.5, a, 0.0, 0.0), rot(0.5, 0.5, a, 0.0, 0.0)], s);
             p.line_segment([rot(0.5, -0.5, a, 0.0, 0.0), rot(-0.5, 0.5, a, 0.0, 0.0)], s);
+        }
+        Icon::Link => {
+            // Two chain links that ease apart on hover.
+            let a = -std::f32::consts::FRAC_PI_4;
+            let gap = 0.07 * k;
+            let link = |cx: f32, cy: f32| {
+                let pts: Vec<Pos2> = (0..=24)
+                    .map(|i| {
+                        let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                        let (x, y) = (0.42 * t.cos() + if t.cos() > 0.0 { 0.18 } else { -0.18 }, 0.26 * t.sin());
+                        rot(cx + x, cy + y, a, cx, cy)
+                    })
+                    .collect();
+                p.add(Shape::closed_line(pts, line));
+            };
+            link(-0.32 - gap, 0.32 + gap);
+            link(0.32 + gap, -0.32 - gap);
+        }
+        Icon::Edit => {
+            // A pencil, tip at the bottom left; it tilts as if to write.
+            let a = -std::f32::consts::FRAC_PI_4 - 0.25 * k;
+            let r = |x: f32, y: f32| rot(x, y, a, 0.0, 0.0);
+            p.add(Shape::closed_line(vec![r(-0.85, -0.2), r(0.62, -0.2), r(0.62, 0.2), r(-0.85, 0.2)], line));
+            p.add(Shape::line(vec![r(-0.85, -0.2), r(-1.12, 0.0), r(-0.85, 0.2)], line));
+            p.line_segment([r(0.35, -0.2), r(0.35, 0.2)], line);
+        }
+        Icon::Refresh => {
+            // A circular arrow; it turns a little on hover.
+            let turn = k * 0.6;
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let t = turn + 0.5 + i as f32 / 20.0 * 4.9;
+                    pt(0.72 * t.cos(), 0.72 * t.sin())
+                })
+                .collect();
+            let end = *pts.last().unwrap();
+            p.add(Shape::line(pts, line));
+            let t = turn + 0.5 + 4.9;
+            let (tx, ty) = (-t.sin(), t.cos());
+            let (nx, ny) = (t.cos(), t.sin());
+            let s = h * 0.38;
+            p.add(Shape::convex_polygon(
+                vec![end + vec2(tx, ty) * s, end + vec2(nx, ny) * s * 0.75, end - vec2(nx, ny) * s * 0.75],
+                col,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Gauge => {
+            // A dial; the needle swings on hover.
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let t = std::f32::consts::PI * (0.85 + 1.3 * i as f32 / 20.0);
+                    pt(0.85 * t.cos(), 0.25 + 0.85 * t.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, line));
+            let na = std::f32::consts::PI * (1.3 + 0.35 * k);
+            p.line_segment([pt(0.0, 0.25), pt(0.6 * na.cos(), 0.25 + 0.6 * na.sin())], line);
+            p.circle_filled(pt(0.0, 0.25), h * 0.13, col);
+        }
+        Icon::Hash => {
+            // Leans a little further on hover.
+            let a = 0.18 * k;
+            let r = |x: f32, y: f32| rot(x, y, a, 0.0, 0.0);
+            p.line_segment([r(-0.25, -0.85), r(-0.45, 0.85)], line);
+            p.line_segment([r(0.42, -0.85), r(0.22, 0.85)], line);
+            p.line_segment([r(-0.8, -0.3), r(0.82, -0.3)], line);
+            p.line_segment([r(-0.88, 0.32), r(0.74, 0.32)], line);
+        }
+        Icon::Keyboard => {
+            p.rect_stroke(Rect::from_min_max(pt(-0.95, -0.6), pt(0.95, 0.6)), 2.0, line, StrokeKind::Middle);
+            // The keys press in turn on hover.
+            for (i, (x, y)) in [(-0.55f32, -0.2f32), (-0.18, -0.2), (0.18, -0.2), (0.55, -0.2)].iter().enumerate() {
+                let d = (k * 4.0 - i as f32).clamp(0.0, 1.0);
+                let press = (d * std::f32::consts::PI).sin() * 0.12;
+                p.circle_filled(pt(*x, y + press), h * 0.08, col);
+            }
+            p.line_segment([pt(-0.45, 0.25), pt(0.45, 0.25)], line);
+        }
+        Icon::Plus => {
+            // Turns a quarter on hover, like the Add button's.
+            let a = k * std::f32::consts::FRAC_PI_2;
+            p.line_segment([rot(-0.7, 0.0, a, 0.0, 0.0), rot(0.7, 0.0, a, 0.0, 0.0)], line);
+            p.line_segment([rot(0.0, -0.7, a, 0.0, 0.0), rot(0.0, 0.7, a, 0.0, 0.0)], line);
         }
         Icon::NavAll => {
             // The rows of a list; the top one slides in a little.

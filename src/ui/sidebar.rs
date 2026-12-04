@@ -272,7 +272,7 @@ impl App {
             painter.rect_filled(rect.shrink(1.0), 8.0, fade(pal.accent_soft, drop_t));
             painter.rect_stroke(rect.shrink(1.0), 8.0, egui::Stroke::new(1.5f32, fade(pal.accent, drop_t)), egui::StrokeKind::Inside);
         }
-        widgets::paint_icon_anim(&painter, icon_at, 15.0, item.icon, fade(lerp_color(fade(item.color, 0.85), item.color, s), alpha), hover, 0.0);
+        widgets::paint_icon_anim(&painter, icon_at, 15.0 * widgets::press_pop(&ctx, &resp), item.icon, fade(lerp_color(fade(item.color, 0.85), item.color, s), alpha), hover, 0.0);
         // The count rolls smoothly towards its new value.
         let count = anim::smooth(&ctx, id.with("cnt"), item.count as f32, 9.0).round() as i64;
         let galley = painter.layout_no_wrap(count.to_string(), FontId::proportional(11.0), pal.text_faint);

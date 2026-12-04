@@ -128,8 +128,13 @@ pub struct App {
     pub(crate) bin_bump_at: f64,
     /// Removed rows flying to the bin: (from, category, start).
     pub(crate) ghosts: Vec<(egui::Rect, crate::model::Category, f64)>,
-    /// Where the brand's wordmark ends (last frame); the speed graph sits right of it.
-    pub(crate) brand_text_right: f32,
+    /// New downloads flying from the dialog's button into their rows: (id, from, start,
+    /// category, name). The row slides in as its card lands.
+    pub(crate) launches: Vec<(u64, egui::Rect, f64, crate::model::Category, String)>,
+    /// Where a launching row will be drawn (its slot, while it waits for its card).
+    pub(crate) launch_targets: HashMap<u64, egui::Rect>,
+    /// The add dialog's button, until the next Add action uses it.
+    pending_launch: Option<egui::Rect>,
     /// Rows being dragged inside the window (to drop on a queue): the ids, and the row grabbed.
     pub(crate) row_drag: Option<(Vec<u64>, u64)>,
     /// The sidebar queue under a dragged row, if any (set by the sidebar each frame).
@@ -323,7 +328,9 @@ impl App {
             bin_rect: None,
             bin_bump_at: f64::NEG_INFINITY,
             ghosts: Vec::new(),
-            brand_text_right: 0.0,
+            launches: Vec::new(),
+            launch_targets: HashMap::new(),
+            pending_launch: None,
             row_drag: None,
             drop_queue: None,
             nav_content_h: f32::INFINITY,
@@ -1061,8 +1068,24 @@ impl App {
                             overwrite: req.overwrite,
                             headers: req.headers.clone(),
                         });
-                        self.arrived.insert(new_id, now);
+                        // Fresh from the dialog: the first few fly out of its button, and each row
+                        // slides in as its card lands.
+                        let k = self.launches.len();
+                        match self.pending_launch {
+                            Some(from) if anim::enabled() && k < 6 => {
+                                let start = now + k as f64 * 0.07;
+                                let name = self.engine.items().iter().find(|i| i.id == new_id).map(|i| i.rec.lock().file_name.clone()).unwrap_or_default();
+                                let cat = crate::model::Category::from_file_name(&name);
+                                self.launches.push((new_id, from, start, cat, name));
+                                // Lands when the card does (the flight follows the animation speed).
+                                self.arrived.insert(new_id, start + (LAUNCH_FLIGHT / anim::speed().max(0.05)) as f64);
+                            }
+                            _ => {
+                                self.arrived.insert(new_id, now);
+                            }
+                        }
                     }
+                    self.pending_launch = None;
                     if count > 1 {
                         self.toasts.push(trf("toast.added_n", &[("n", &count)]), ToastKind::Info, now);
                     } else if !req.start {
@@ -1141,6 +1164,7 @@ impl App {
                 }
                 AddResult::Add(req) => {
                     d.open = false;
+                    self.pending_launch = d.launched_from.take();
                     self.actions.push(Action::Add(req));
                 }
             }
@@ -1435,6 +1459,7 @@ impl eframe::App for App {
         self.ripple_overlay(ctx, &pal, now);
         self.confetti_overlay(ctx);
         self.ghost_overlay(ctx, &pal, now);
+        self.launch_overlay(ctx, &pal, now);
         self.toasts.show(ctx, &pal, now);
         for action in self.toasts.take_triggered() {
             match action {
@@ -1503,6 +1528,10 @@ impl eframe::App for App {
                 v.sort_by(|a, b| b.1.cmp(&a.1));
                 let top: Vec<String> = v.iter().take(4).map(|(k, n)| format!("{k} x{n}")).collect();
                 crate::perf::note(&format!("repaint causes: {}", top.join(", ")));
+                let full: Vec<String> = anim::take_full_rate().iter().take(5).map(|(k, n)| format!("{k} x{n}")).collect();
+                if !full.is_empty() {
+                    crate::perf::note(&format!("full-rate requests: {}", full.join(", ")));
+                }
                 self.repaint_causes.1 = now;
             }
         }
@@ -1561,6 +1590,9 @@ fn dashed_border(p: &egui::Painter, r: Rect, time: f64, stroke: Stroke) {
     }
 }
 
+/// How long a new download's card takes to fly from the dialog to its row (seconds).
+pub(crate) const LAUNCH_FLIGHT: f32 = 0.6;
+
 /// One piece of confetti.
 pub(crate) struct Confetto {
     pos: egui::Pos2,
@@ -1572,6 +1604,53 @@ pub(crate) struct Confetto {
 }
 
 impl App {
+    /// New downloads flying from the dialog's button into their rows: a card with the file's
+    /// icon and name arcs over to the row's slot, shrinking to the row's icon, and hands over to
+    /// the row's own slide-in as it lands.
+    fn launch_overlay(&mut self, ctx: &Context, pal: &Palette, now: f64) {
+        if self.launches.is_empty() {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("launches")));
+        let screen = ctx.screen_rect();
+        let targets = &self.launch_targets;
+        self.launches.retain(|(id, from, start, cat, name)| {
+            if now < *start {
+                return true;
+            }
+            let t = anim::progress(now, *start, LAUNCH_FLIGHT);
+            if t >= 1.0 {
+                return false;
+            }
+            let e = anim::ease_in_out(t);
+            // Into the row's icon spot; if the row isn't on screen (another view), toward the
+            // top of the list.
+            let b = targets
+                .get(id)
+                .map(|r| egui::pos2(r.left() + 42.0, r.center().y))
+                .unwrap_or(egui::pos2(screen.center().x, screen.top() + 140.0));
+            let a = from.center();
+            let c = egui::pos2(a.x + (b.x - a.x) * 0.35, a.y.min(b.y) - 70.0);
+            let p = a.lerp(c, e).lerp(c.lerp(b, e), e);
+            // From button-sized to the row icon's size; the name fades out on the way.
+            let w = egui::lerp(from.width().max(140.0)..=30.0, e);
+            let h = egui::lerp(from.height()..=30.0, e);
+            let card = egui::Rect::from_center_size(p + egui::vec2((w - 30.0) / 2.0 * (1.0 - e), 0.0), egui::vec2(w, h));
+            let r = egui::lerp(10.0..=15.0, e);
+            painter.rect_filled(card.translate(egui::vec2(0.0, 4.0)), r, anim::fade(pal.shadow, 0.35 * (1.0 - e * 0.5)));
+            painter.rect_filled(card, r, anim::lerp_color(pal.accent, pal.surface2, e));
+            let icon_c = egui::pos2(card.left() + 15.0, card.center().y);
+            super::widgets::icon_disc(&painter, icon_c, egui::lerp(11.0..=14.0, e), cat.icon(), super::theme::category_color(*cat), 1.0);
+            let name_a = (1.0 - e * 1.8).max(0.0);
+            if name_a > 0.01 && card.width() > 60.0 {
+                let clip = painter.with_clip_rect(card.shrink(4.0));
+                super::widgets::paint_text(&clip, egui::pos2(card.left() + 32.0, card.center().y), egui::Align2::LEFT_CENTER, name, 12.5, anim::fade(pal.on_accent, name_a), card.width() - 40.0);
+            }
+            true
+        });
+        ctx.request_repaint();
+    }
+
     /// Removed rows flying into the toolbar's bin: a small card with the file's icon follows
     /// an arc, shrinking, and the bin's lid bumps as it lands.
     fn ghost_overlay(&mut self, ctx: &Context, pal: &Palette, now: f64) {

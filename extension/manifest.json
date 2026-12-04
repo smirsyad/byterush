@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ByteRush Download Manager",
   "short_name": "ByteRush",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Send downloads, links and media to the ByteRush desktop download manager for fast multi-connection downloading.",
   "icons": {
     "16": "icons/icon-16.png",

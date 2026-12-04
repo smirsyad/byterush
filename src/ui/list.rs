@@ -359,7 +359,8 @@ impl App {
                 self.actions.push(Action::Remove(ids.clone()));
             }
             let queues = self.queues.clone();
-            ui.menu_button(RichText::new(format!("☰  {}", tr("menu.move"))).size(13.0), |ui| {
+            let pad = widgets::menu_icon_pad(ui);
+            let r = ui.menu_button(RichText::new(format!("{pad}{}", tr("menu.move"))).size(13.0), |ui| {
                 for q in &queues {
                     if ui.button(q.display_name()).clicked() {
                         self.actions.push(Action::MoveToQueue(ids.clone(), q.id));
@@ -367,6 +368,7 @@ impl App {
                     }
                 }
             });
+            widgets::menu_icon(ui, &r.response, Icon::NavQueue, None);
             if widgets::icon_button(ui, pal, Id::new("sel_pause"), Icon::Pause, tr("tb.pause_tip"), can_pause, false).clicked() {
                 self.actions.push(Action::Pause(ids.clone()));
             }
@@ -829,8 +831,16 @@ impl App {
     }
 
     /// A newly added row slides in from the left over a highlight that fades (plays once).
-    fn arrival(&self, ui: &Ui, pal: &Palette, id: u64, rect: Rect, now: f64) -> Rect {
-        let Some(t0) = self.arrived.get(&id) else { return rect };
+    fn arrival(&mut self, ui: &Ui, pal: &Palette, id: u64, rect: Rect, now: f64) -> Rect {
+        let Some(&t0) = self.arrived.get(&id) else { return rect };
+        // Still flying in from the New download dialog: keep the slot empty (the card lands
+        // here), and tell the card where that is.
+        if now < t0 && anim::enabled() {
+            self.launch_targets.insert(id, rect);
+            ui.ctx().request_repaint();
+            return rect.translate(vec2(0.0, 100_000.0));
+        }
+        self.launch_targets.remove(&id);
         let t = ((now - t0) / 0.9) as f32;
         if !anim::enabled() || !(0.0..1.0).contains(&t) {
             return rect;
@@ -882,46 +892,50 @@ impl App {
         ui.set_min_width(250.0);
         // Items keep their place and grey out when they don't apply, with their shortcut on the
         // right, so the menu reads the same every time.
-        fn item(ui: &mut Ui, enabled: bool, icon: &str, label: &str, keys: &str) -> bool {
-            let mut b = egui::Button::new(format!("{icon}  {label}"));
+        // Each item's icon is drawn (not an emoji), in room left before its label.
+        let pad = widgets::menu_icon_pad(ui);
+        let item = |ui: &mut Ui, enabled: bool, icon: Icon, label: &str, keys: &str| -> bool {
+            let mut b = egui::Button::new(format!("{pad}{label}"));
             if !keys.is_empty() {
                 b = b.shortcut_text(keys);
             }
-            ui.add_enabled(enabled, b).clicked()
-        }
-        if item(ui, completed, "📂", tr("menu.open"), "Enter") {
+            let r = ui.add_enabled(enabled, b);
+            widgets::menu_icon(ui, &r, icon, None);
+            r.clicked()
+        };
+        if item(ui, completed, Icon::OpenFile, tr("menu.open"), "Enter") {
             self.actions.push(Action::OpenFile(row.id));
             ui.close_menu();
         }
-        if item(ui, true, "📁", tr("menu.folder"), "") {
+        if item(ui, true, Icon::Folder, tr("menu.folder"), "") {
             self.actions.push(Action::OpenFolder(row.id));
             ui.close_menu();
         }
-        if item(ui, true, "📋", tr("menu.log"), "") {
+        if item(ui, true, Icon::CatDocument, tr("menu.log"), "") {
             self.actions.push(Action::ShowLog(row.id));
             ui.close_menu();
         }
         ui.separator();
         if running {
-            if item(ui, true, "⏸", tr("menu.pause"), "Space") {
+            if item(ui, true, Icon::Pause, tr("menu.pause"), "Space") {
                 self.actions.push(Action::Pause(ids.clone()));
                 ui.close_menu();
             }
-        } else if item(ui, !completed, "▶", tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }), "Space") {
+        } else if item(ui, !completed, Icon::Play, tr(if row.is_failed() { "menu.retry" } else { "menu.resume" }), "Space") {
             self.actions.push(Action::Start(ids.clone()));
             ui.close_menu();
         }
-        if item(ui, !completed && !running, "✏", tr("menu.refresh"), "") {
+        if item(ui, !completed && !running, Icon::Edit, tr("menu.refresh"), "") {
             self.actions.push(Action::RefreshLink(row.id));
             ui.close_menu();
         }
-        if item(ui, !running, "🔄", tr("menu.again"), "") {
+        if item(ui, !running, Icon::Refresh, tr("menu.again"), "") {
             self.actions.push(Action::Restart(ids.clone()));
             ui.close_menu();
         }
         ui.separator();
         let queues = self.queues.clone();
-        ui.menu_button(format!("☰  {}", tr("menu.move")), |ui| {
+        let r = ui.menu_button(format!("{pad}{}", tr("menu.move")), |ui| {
             for q in &queues {
                 let current = row.rec.queue_id == Some(q.id);
                 if ui.selectable_label(current, q.display_name()).clicked() {
@@ -930,9 +944,10 @@ impl App {
                 }
             }
         });
+        widgets::menu_icon(ui, &r.response, Icon::NavQueue, None);
         // Speed limit for these downloads (KB/s).
         let current = row.rec.speed_limit_kbps;
-        ui.menu_button(format!("⏱  {}", tr("menu.limit")), |ui| {
+        let r = ui.menu_button(format!("{pad}{}", tr("menu.limit")), |ui| {
             let presets: [(u64, String); 7] = [
                 (0, tr("menu.limit_none").to_string()),
                 (256, "256 KB/s".into()),
@@ -949,32 +964,35 @@ impl App {
                 }
             }
         });
-        if item(ui, true, "🔗", tr("menu.copy"), "Ctrl+C") {
+        widgets::menu_icon(ui, &r.response, Icon::Gauge, None);
+        if item(ui, true, Icon::Link, tr("menu.copy"), "Ctrl+C") {
             self.actions.push(Action::CopyLink(ids.clone()));
             ui.close_menu();
         }
         let has_ck = row.rec.checksum.is_some();
-        if item(ui, completed && has_ck && !row.rec.checksum_checking, "✔", tr("menu.check_again"), "") {
+        if item(ui, completed && has_ck && !row.rec.checksum_checking, Icon::NavDone, tr("menu.check_again"), "") {
             self.actions.push(Action::CheckAgain(row.id));
             ui.close_menu();
         }
-        if item(ui, has_ck, "#", tr("menu.copy_checksum"), "") {
+        if item(ui, has_ck, Icon::Hash, tr("menu.copy_checksum"), "") {
             self.actions.push(Action::CopyChecksum(row.id));
             ui.close_menu();
         }
         ui.separator();
-        if item(ui, true, "✖", tr("menu.remove"), "Del") {
+        if item(ui, true, Icon::Remove, tr("menu.remove"), "Del") {
             self.actions.push(Action::Remove(ids.clone()));
             ui.close_menu();
         }
         let danger = ui.visuals().error_fg_color;
-        let delete = egui::Button::new(egui::RichText::new(format!("🗑  {}", tr("menu.delete"))).color(danger)).shortcut_text("Shift+Del");
-        if ui.add(delete).clicked() {
+        let delete = egui::Button::new(egui::RichText::new(format!("{pad}{}", tr("menu.delete"))).color(danger)).shortcut_text("Shift+Del");
+        let dr = ui.add(delete);
+        widgets::menu_icon(ui, &dr, Icon::Trash, Some(danger));
+        if dr.clicked() {
             self.actions.push(Action::AskDelete(ids, true));
             ui.close_menu();
         }
         ui.separator();
-        if item(ui, true, "⌨", tr("keys.title"), "F1") {
+        if item(ui, true, Icon::Keyboard, tr("keys.title"), "F1") {
             self.actions.push(Action::ShowShortcuts);
             ui.close_menu();
         }
@@ -1052,7 +1070,7 @@ impl App {
         let fy = rows_top + 3.0 * row_h + 18.0;
         let footer = Rect::from_min_max(pos2(card.left() + 20.0, fy), pos2(card.right() - 20.0, fy + 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            if widgets::button(ui, pal, &format!("+  {}", tr("ob.add")), Kind::Primary, true).clicked() {
+            if widgets::icon_text_button(ui, pal, Icon::Plus, tr("ob.add"), Kind::Primary, true).clicked() {
                 self.actions.push(Action::OpenAdd);
             }
             if widgets::button(ui, pal, tr("ob.skip"), Kind::Ghost, true).clicked() {
@@ -1108,7 +1126,7 @@ impl App {
                 if searching {
                     widgets::button(ui, pal, tr("empty.clear_search"), Kind::Secondary, true).clicked()
                 } else {
-                    widgets::button(ui, pal, &format!("+  {}", tr("empty.add")), Kind::Primary, true).clicked()
+                    widgets::icon_text_button(ui, pal, Icon::Plus, tr("empty.add"), Kind::Primary, true).clicked()
                 }
             })
             .inner;

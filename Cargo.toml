@@ -1,6 +1,6 @@
 [package]
 name = "byterush"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 description = "ByteRush - a fast multi-connection download manager with a fully animated UI"
 license = "MIT"

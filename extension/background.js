@@ -124,16 +124,33 @@ if (chrome.downloads.onDeterminingFilename) {
 // Context menus
 // ---------------------------------------------------------------------------
 
+// onInstalled and onStartup can both fire in one start (Helium and some other Chromium builds
+// do), and two overlapping rebuilds would each clear the menu and then both create the items:
+// "duplicate id" errors. Rebuilds are queued one after another, and any leftover duplicate is
+// ignored rather than reported as an unchecked error.
+let menusQueue = Promise.resolve();
+const MENUS = [
+  { id: "br-link", title: "Download link with ByteRush", contexts: ["link"] },
+  { id: "br-media", title: "Download media with ByteRush", contexts: ["image", "video", "audio"] },
+  { id: "br-all", title: "Download all links on this page…", contexts: ["page"] },
+];
+
 function createMenus() {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "br-link", title: "Download link with ByteRush", contexts: ["link"] });
-    chrome.contextMenus.create({
-      id: "br-media",
-      title: "Download media with ByteRush",
-      contexts: ["image", "video", "audio"],
-    });
-    chrome.contextMenus.create({ id: "br-all", title: "Download all links on this page…", contexts: ["page"] });
-  });
+  menusQueue = menusQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.contextMenus.removeAll(() => {
+          void chrome.runtime.lastError;
+          let left = MENUS.length;
+          for (const m of MENUS) {
+            chrome.contextMenus.create(m, () => {
+              void chrome.runtime.lastError;
+              if (--left === 0) resolve();
+            });
+          }
+        });
+      })
+  );
 }
 
 chrome.runtime.onInstalled.addListener(createMenus);

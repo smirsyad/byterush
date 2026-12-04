@@ -96,7 +96,6 @@ impl App {
             let wm = widgets::paint_wordmark_tinted(&text_p, pos2(text_x, brand.center().y - 19.0), 16.5, pal.text, tint);
             if wide > 0.01 {
                 self.brand_status(&ctx, &text_p, pos2(text_x, brand.center().y + 9.0), brand.right() - 12.0 - text_x, pal, cache, now);
-                self.brand_text_right = wm.right();
             }
             // Easter egg: clicking the logo or wordmark starts a "Cycle Rush". Click-only, so
             // dragging the window by this area still works.
@@ -323,7 +322,7 @@ impl App {
 
     /// Behind the brand: a faint line of the total speed over the last 30 s. It scrolls while
     /// downloading and fades out once everything has been idle for a while.
-    fn brand_sparkline(&mut self, ctx: &egui::Context, p: &egui::Painter, brand: Rect, pal: &Palette, cache: &RowCache, now: f64) {
+    fn brand_sparkline(&mut self, ctx: &egui::Context, p: &egui::Painter, brand: Rect, _pal: &Palette, cache: &RowCache, now: f64) {
         const SAMPLES: usize = 60;
         const STEP: f64 = 0.5;
         if now - self.speed_hist_at >= STEP {
@@ -338,37 +337,52 @@ impl App {
         if vis < 0.01 || self.speed_hist.len() < 2 {
             return;
         }
-        // Headroom so the peak stays in the lower half, clear of the wordmark.
-        let scale = anim::smooth_live(ctx, Id::new("brand_spark_max"), peak.max(1.0) * 1.8, 3.0);
-        // Right of the wordmark and above the status line: room nothing else uses, so the line
-        // never runs under text.
-        let left = (self.brand_text_right + 12.0).max(brand.left());
-        let area = Rect::from_min_max(pos2(left, brand.top() + 9.0), pos2(brand.right() - 8.0, brand.center().y + 1.0));
-        if area.width() < 30.0 || area.height() < 10.0 {
-            return;
-        }
+        // Across the whole brand, behind the logo and text. Headroom keeps the peak in the lower
+        // half, under the wordmark; the text is drawn over it.
+        let scale = anim::smooth_live(ctx, Id::new("brand_spark_max"), peak.max(1.0) * 1.9, 3.0);
+        // The right end stops short of the edge so the live dot isn't cut off.
+        let area = Rect::from_min_max(pos2(brand.left(), brand.top() + 6.0), pos2(brand.right() - 7.0, brand.bottom() - 1.0));
         // Scroll smoothly between samples instead of stepping every half second.
         let frac = if anim::enabled() { ((now - self.speed_hist_at) / STEP).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let n = self.speed_hist.len();
         let dx = area.width() / (SAMPLES - 1) as f32;
         let x0 = area.right() - (n - 1) as f32 * dx - frac * dx;
-        let pts: Vec<egui::Pos2> = self
+        let raw: Vec<egui::Pos2> = self
             .speed_hist
             .iter()
             .enumerate()
             .map(|(i, v)| pos2(x0 + i as f32 * dx, area.bottom() - (v / scale).clamp(0.0, 1.0) * area.height()))
             .collect();
-        // Fades in from the left, so the line seems to trail out of the logo.
+        // A smooth curve through the samples (Catmull-Rom), not a zigzag of straight segments.
+        let mut pts = Vec::with_capacity(raw.len() * 4);
+        for i in 0..raw.len() - 1 {
+            let p0 = raw[i.saturating_sub(1)];
+            let (p1, p2) = (raw[i], raw[i + 1]);
+            let p3 = raw[(i + 2).min(raw.len() - 1)];
+            for k in 0..4 {
+                let t = k as f32 / 4.0;
+                let (t2, t3) = (t * t, t * t * t);
+                let f = |a: f32, b: f32, c: f32, d: f32| 0.5 * (2.0 * b + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (-a + 3.0 * b - 3.0 * c + d) * t3);
+                let y = f(p0.y, p1.y, p2.y, p3.y).clamp(area.top(), area.bottom());
+                pts.push(pos2(f(p0.x, p1.x, p2.x, p3.x), y));
+            }
+        }
+        pts.push(*raw.last().unwrap());
+        // Fades in from the left, so it seems to trail out of the logo; brand colours along it.
         let weight = |x: f32| {
-            let t = ((x - area.left()) / (area.width() * 0.35)).clamp(0.0, 1.0);
+            let t = ((x - area.left()) / (area.width() * 0.7)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t) * vis
         };
-        let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
-        // Soft fill under the line, fading towards the bottom.
+        let colour = |x: f32| {
+            let t = ((x - area.left()) / area.width()).clamp(0.0, 1.0);
+            lerp_color(super::theme::BRAND_A, super::theme::BRAND_B, t)
+        };
+        let clip = p.with_clip_rect(area.with_max_x(brand.right() - 1.0).intersect(p.clip_rect()));
+        // A soft fill under the line, fading to nothing at the bottom.
         let mut mesh = egui::Mesh::default();
         for (i, pt) in pts.iter().enumerate() {
-            mesh.colored_vertex(*pt, fade(pal.accent, 0.10 * weight(pt.x)));
-            mesh.colored_vertex(pos2(pt.x, area.bottom()), fade(pal.accent, 0.0));
+            mesh.colored_vertex(*pt, fade(colour(pt.x), 0.12 * weight(pt.x)));
+            mesh.colored_vertex(pos2(pt.x, area.bottom()), fade(colour(pt.x), 0.0));
             if i > 0 {
                 let k = (i * 2) as u32;
                 mesh.add_triangle(k - 2, k - 1, k);
@@ -377,12 +391,18 @@ impl App {
         }
         clip.add(egui::Shape::mesh(mesh));
         for w in pts.windows(2) {
-            let a = weight((w[0].x + w[1].x) * 0.5);
+            let mid = (w[0].x + w[1].x) * 0.5;
+            let a = weight(mid);
             if a > 0.01 {
-                clip.line_segment([w[0], w[1]], Stroke::new(1.25f32, fade(pal.accent, 0.4 * a)));
+                clip.line_segment([w[0], w[1]], Stroke::new(1.4f32, fade(colour(mid), 0.45 * a)));
             }
         }
+        // The live end: a small glowing dot while downloading.
         if cache.any_running {
+            let end = *pts.last().unwrap();
+            let c = colour(end.x);
+            clip.circle_filled(end, 4.5, fade(c, 0.18 * vis));
+            clip.circle_filled(end, 2.0, fade(c, 0.8 * vis));
             anim::request_live_frame(ctx);
         }
     }
@@ -763,7 +783,9 @@ impl App {
         // Speed (click: speed limit menu).
         let shown = anim::smooth_live(&ctx, Id::new("total_speed"), cache.total_speed as f32, 4.0);
         let speed = galley(util::format_speed(shown as f64), pal.text);
-        let speed_w = anim::smooth(&ctx, Id::new("sb_speed_w"), speed.size().x, 12.0);
+        // Live pacing: the width changes with the digits for as long as downloads run, and a
+        // transition-paced animation here kept the whole window at the display's refresh rate.
+        let speed_w = anim::smooth_live(&ctx, Id::new("sb_speed_w"), speed.size().x, 12.0);
         let speed_r = Rect::from_min_size(pos2(x, top), vec2(15.0 + speed_w, text_h));
         let popup_id = Id::new("sb_limit_popup");
         let speed_resp = hit(ui, "speed", speed_r, tr("sb.speed_tip"));
